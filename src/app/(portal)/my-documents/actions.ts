@@ -1,0 +1,87 @@
+"use server";
+import { redirect } from "next/navigation";
+import { revalidatePath } from "next/cache";
+import { supabaseServer } from "@/lib/supabase/server";
+import { getAccount } from "@/lib/account";
+import { deleteDocument, duplicateToDraft, generateDocuments, getOwnedDocument, openFormData } from "@/lib/documents/service";
+import type { Lang } from "@/lib/engine";
+import { z } from "zod";
+import { reapplyLawyerWording, requestLawyerReview, restoreOriginalWording, revokeReviewLink } from "@/lib/documents/lawyer-review";
+import { rateLimit } from "@/lib/rate-limit";
+
+export async function deleteDocumentAction(form: FormData) {
+  const { user } = await getAccount();
+  const ok = await deleteDocument(await supabaseServer(), user.id, String(form.get("id")));
+  revalidatePath("/my-documents");
+  redirect(ok ? "/my-documents?deleted=1" : "/my-documents?error=delete");
+}
+
+export async function duplicateDocumentAction(form: FormData) {
+  const { user } = await getAccount();
+  const r = await duplicateToDraft(await supabaseServer(), user.id, String(form.get("id")));
+  if (!r) redirect("/my-documents?error=duplicate");
+  redirect(`/create/${r.slug}/form?draft=${r.draftId}`);
+}
+
+/** Generate the same answers in the other language (same template version, if still published). */
+export async function otherLanguageAction(form: FormData) {
+  const account = await getAccount();
+  if (!account.canGenerate) redirect("/subscription");
+  const db = await supabaseServer();
+  const doc = await getOwnedDocument(db, account.user.id, String(form.get("id")));
+  if (!doc) redirect("/my-documents");
+  const lang = (doc.language === "en" ? "ur" : "en") as Lang;
+  const r = await generateDocuments(db, account.user.id, {
+    versionId: doc.template_version_id, data: openFormData(account.user.id, doc.form_data_ciphertext), languages: [lang],
+  });
+  if (r.ok) redirect(`/my-documents/${r.documentIds[0]}?created=1`);
+  redirect(`/my-documents/${doc.id}?error=${r.reason}`);
+}
+
+export async function deleteDraftAction(form: FormData) {
+  const { user } = await getAccount();
+  await (await supabaseServer()).from("saved_drafts").delete().eq("id", String(form.get("id"))).eq("user_id", user.id);
+  revalidatePath("/drafts");
+}
+
+/* ---------------- Optional review by the user's own lawyer ---------------- */
+
+export type ReviewRequestState = { ok?: string; error?: string };
+
+export async function requestReviewAction(_: ReviewRequestState, form: FormData): Promise<ReviewRequestState> {
+  const account = await getAccount();
+  const p = z.object({
+    id: z.string().uuid(),
+    lawyerName: z.string().trim().min(2, "Enter your lawyer's name").max(120),
+    lawyerEmail: z.string().trim().toLowerCase().email("Enter a valid email address"),
+    lawyerPhone: z.string().trim().max(20).optional().refine((v) => !v || /^[+0-9 ()-]{7,20}$/.test(v), "Enter a valid phone number, or leave it empty"),
+    message: z.string().trim().max(1000).optional(),
+  }).safeParse(Object.fromEntries(form));
+  if (!p.success) return { error: p.error.issues[0].message };
+  if (p.data.lawyerEmail === account.user.email.toLowerCase()) return { error: "Enter your lawyer's email address, not your own." };
+  if (!(await rateLimit(`review-req:${account.user.id}`, 10, 3600))) return { error: "You've sent many review requests recently. Please try again later." };
+  const r = await requestLawyerReview(await supabaseServer(), { id: account.user.id, name: account.profile?.full_name ?? account.user.email, email: account.user.email },
+    { documentId: p.data.id, lawyerName: p.data.lawyerName, lawyerEmail: p.data.lawyerEmail, lawyerPhone: p.data.lawyerPhone || undefined, message: p.data.message });
+  revalidatePath(`/my-documents/${p.data.id}`);
+  return r.ok ? { ok: `Sent to ${p.data.lawyerName}. You'll be notified when they respond.` } : { error: r.error };
+}
+
+export async function restoreOriginalAction(form: FormData) {
+  const { user } = await getAccount();
+  const id = String(form.get("id"));
+  await restoreOriginalWording(await supabaseServer(), user.id, id);
+  revalidatePath(`/my-documents/${id}`);
+}
+
+export async function reapplyLawyerAction(form: FormData) {
+  const { user } = await getAccount();
+  const id = String(form.get("id"));
+  await reapplyLawyerWording(await supabaseServer(), user.id, id, String(form.get("review")));
+  revalidatePath(`/my-documents/${id}`);
+}
+
+export async function revokeReviewAction(form: FormData) {
+  const { user } = await getAccount();
+  await revokeReviewLink(await supabaseServer(), user.id, String(form.get("link")));
+  revalidatePath(`/my-documents/${String(form.get("id"))}`);
+}

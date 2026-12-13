@@ -1,0 +1,54 @@
+# QanoonDraft on a Hostinger VPS (or any Docker host).
+#   1. cp .env.production.example .env   and fill it in
+#   2. docker compose up -d --build
+# Services: the app, Gotenberg (PDF rendering, private), Caddy (HTTPS on your
+# domain, certificates renewed automatically), and a daily maintenance job.
+# Database, login and file storage are on Supabase (cloud), not in this file.
+
+services:
+  app:
+    build:
+      context: .
+      args:
+        NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL}
+        NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-QanoonDraft}
+        NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+        NEXT_PUBLIC_SUPPORT_EMAIL: ${NEXT_PUBLIC_SUPPORT_EMAIL:-}
+    env_file: .env
+    environment:
+      PDF_ENGINE: gotenberg
+      GOTENBERG_URL: http://gotenberg:3000
+    depends_on: [gotenberg]
+    restart: unless-stopped
+
+  gotenberg:
+    image: gotenberg/gotenberg:8
+    command: ["gotenberg", "--api-timeout=60s"]
+    restart: unless-stopped
+    # Not published to the internet: only the app can reach it.
+
+  caddy:
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [app]
+    restart: unless-stopped
+
+  cron:
+    image: curlimages/curl:8.10.1
+    environment:
+      CRON_SECRET: ${CRON_SECRET}
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["sleep 120; while true; do curl -fsS -H \"Authorization: Bearer $$CRON_SECRET\" http://app:3000/api/cron/maintenance; echo; sleep 86400; done"]
+    depends_on: [app]
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

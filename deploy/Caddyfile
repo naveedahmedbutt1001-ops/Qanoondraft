@@ -1,0 +1,9 @@
+# Caddy gets and renews the HTTPS certificate for your domain automatically.
+# DOMAIN comes from .env (e.g. qanoondraft.pk). Point the domain's A record at the VPS first.
+{$DOMAIN}, www.{$DOMAIN} {
+	encode zstd gzip
+	@www host www.{$DOMAIN}
+	redir @www https://{$DOMAIN}{uri} permanent
+	request_body max_size 8MB
+	reverse_proxy app:3000
+}

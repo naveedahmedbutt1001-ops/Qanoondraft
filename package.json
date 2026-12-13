@@ -1,0 +1,52 @@
+{
+  "name": "qanoondraft",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pakistan legal document automation SaaS \u2014 schema-driven bilingual (English/Urdu) drafting",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "test:engine": "node --import tsx --test tests/engine.test.ts",
+    "test:payments": "node --import tsx --test tests/payments.test.ts tests/whop.test.ts",
+    "test": "npm run test:engine && npm run test:payments && npm run test:library && npm run test:review",
+    "db:test": "bash supabase/tests/run.sh",
+    "db:push": "supabase db push",
+    "db:types": "supabase gen types typescript --local > src/lib/supabase/database.types.ts",
+    "test:library": "node --import tsx --test tests/library.test.ts",
+    "test:review": "node --import tsx --test tests/review.test.ts tests/import.test.ts tests/urdu.test.ts tests/lawyer-edits.test.ts tests/ai.test.ts",
+    "db:seed-templates": "tsx scripts/generate-template-seed.ts"
+  },
+  "dependencies": {
+    "@supabase/ssr": "^0.7.0",
+    "@supabase/supabase-js": "^2.58.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "docx": "^9.5.0",
+    "lucide-react": "^0.545.0",
+    "next": "^15.5.0",
+    "playwright-core": "^1.55.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tailwind-merge": "^3.3.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.1.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "eslint": "^9.0.0",
+    "eslint-config-next": "^15.5.0",
+    "pdfjs-dist": "^5.4.0",
+    "playwright": "^1.55.0",
+    "tailwindcss": "^4.1.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0"
+  }
+}
