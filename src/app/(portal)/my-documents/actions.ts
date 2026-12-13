@@ -97,12 +97,30 @@ export async function startPaidReviewAction(_: PaidReviewState, form: FormData):
     id: z.string().uuid(),
     note: z.string().trim().max(1000, "Keep the note under 1,000 characters.").optional(),
     test: z.string().optional(),
+    attestation: z.enum(["none", "notary", "gazetted"]).default("none"),
+    posted: z.string().optional(),
+    dName: z.string().trim().max(120).optional(),
+    dPhone: z.string().trim().max(20).optional(),
+    dAddress: z.string().trim().max(400).optional(),
+    dCity: z.string().trim().max(80).optional(),
+    dPostcode: z.string().trim().max(5).optional(),
   }).safeParse(Object.fromEntries(form));
   if (!p.success) return { error: p.error.issues[0].message };
+  const posted = p.data.posted === "on" || p.data.attestation !== "none";
+  let delivery: { name: string; phone: string; address: string; city: string; postcode?: string } | undefined;
+  if (posted) {
+    const d = p.data;
+    if (!d.dName || d.dName.length < 2) return { error: "Enter the name of the person receiving the document." };
+    if (!d.dPhone || !/^[+0-9 ()-]{7,20}$/.test(d.dPhone)) return { error: "Enter a phone number for the courier." };
+    if (!d.dAddress || d.dAddress.length < 5) return { error: "Enter the full delivery address." };
+    if (!d.dCity || d.dCity.length < 2) return { error: "Enter the city." };
+    if (d.dPostcode && !/^\d{5}$/.test(d.dPostcode)) return { error: "The postal code has 5 digits (or leave it empty)." };
+    delivery = { name: d.dName, phone: d.dPhone, address: d.dAddress, city: d.dCity, postcode: d.dPostcode || undefined };
+  }
   if (!account.user.verified) return { error: "Please verify your email address first." };
   if (!(await rateLimit(`paid-review:${account.user.id}`, 10, 3600))) return { error: "Too many attempts. Please try again later." };
   const r = await startPaidReview(await supabaseServer(), { id: account.user.id, isSuperAdmin: account.roles.includes("super_admin") },
-    { documentId: p.data.id, note: p.data.note, test: p.data.test === "1" });
+    { documentId: p.data.id, note: p.data.note, test: p.data.test === "1", attestation: p.data.attestation, posted, delivery });
   if (!r.ok) return { error: r.error };
   redirect(r.redirectUrl);
 }

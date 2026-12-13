@@ -17,24 +17,50 @@ import { logger } from "@/lib/logger";
  * about the payment session we created (never by the browser's return alone).
  */
 
-export type PaidReviewSettings = { enabled: boolean; priceMinor: number; turnaroundHours: number; turnaroundText: string };
+export type Attestation = "none" | "notary" | "gazetted";
+export type PaidReviewSettings = {
+  enabled: boolean; reviewMinor: number;
+  notary: { enabled: boolean; minor: number }; gazetted: { enabled: boolean; minor: number }; delivery: { enabled: boolean; minor: number };
+  turnaroundHours: number; turnaroundText: string; deliveryText: string;
+};
 export type PaidReviewOrder = {
-  id: string; status: "awaiting_payment" | "queued" | "in_review" | "completed" | "cancelled" | "refunded";
+  id: string; status: "awaiting_payment" | "queued" | "in_review" | "reviewed" | "attested" | "dispatched" | "delivered" | "completed" | "cancelled" | "refunded";
   price_minor: number; provider: string; note: string | null; paid_at: string | null; due_at: string | null;
   completed_at: string | null; created_at: string; status_reason: string | null; review_link_id: string | null;
+  attestation: Attestation; posted: boolean; delivery_city: string | null;
+  reviewed_at: string | null; attested_at: string | null; dispatched_at: string | null; delivered_at: string | null;
+  courier: string | null; tracking_number: string | null;
 };
+export type Delivery = { name: string; phone: string; address: string; city: string; postcode?: string };
 
-export const ORDER_COLUMNS = "id,status,price_minor,provider,note,paid_at,due_at,completed_at,created_at,status_reason,review_link_id";
+export const ORDER_COLUMNS = "id,status,price_minor,provider,note,paid_at,due_at,completed_at,created_at,status_reason,review_link_id,attestation,posted,delivery_city,reviewed_at,attested_at,dispatched_at,delivered_at,courier,tracking_number";
+/** Steps still open (one per document at a time). */
+export const OPEN_STATUSES = ["awaiting_payment", "queued", "in_review", "reviewed", "attested", "dispatched"] as const;
+
+/** Total for a choice, or why it can't be bought. Prices come from the admin settings. */
+export function quote(s: PaidReviewSettings, attestation: Attestation, posted: boolean)
+  : { ok: true; totalMinor: number; breakdown: { review: number; attestation: number; delivery: number } } | { ok: false; error: string } {
+  if (attestation !== "none" && !posted) return { ok: false, error: "Attested documents are posted to you, so add delivery." };
+  if (attestation !== "none" && !s[attestation].enabled) return { ok: false, error: "That attestation option isn't available right now." };
+  if (posted && !s.delivery.enabled) return { ok: false, error: "Postal delivery isn't available right now." };
+  const b = { review: s.reviewMinor, attestation: attestation === "none" ? 0 : s[attestation].minor, delivery: posted ? s.delivery.minor : 0 };
+  return { ok: true, totalMinor: b.review + b.attestation + b.delivery, breakdown: b };
+}
 const hash = (token: string) => createHash("sha256").update(token).digest("hex");
 
 export async function getPaidReviewSettings(db: SupabaseClient): Promise<PaidReviewSettings> {
   const { data } = await db.rpc("paid_review_settings");
   const v = (data ?? {}) as Record<string, unknown>;
+  const n = (k: string, d: number) => (typeof v[k] === "number" ? (v[k] as number) : d);
   return {
     enabled: v.enabled === true,
-    priceMinor: Number(v.price_minor ?? 50000),
-    turnaroundHours: Number(v.turnaround_hours ?? 48),
+    reviewMinor: n("review_minor", 50000),
+    notary: { enabled: v.notary_enabled === true, minor: n("notary_minor", 50000) },
+    gazetted: { enabled: v.gazetted_enabled === true, minor: n("gazetted_minor", 50000) },
+    delivery: { enabled: v.delivery_enabled === true, minor: n("delivery_minor", 50000) },
+    turnaroundHours: n("turnaround_hours", 48),
     turnaroundText: typeof v.turnaround_text === "string" ? v.turnaround_text : "24–48 hours",
+    deliveryText: typeof v.delivery_text === "string" ? v.delivery_text : "3–5 working days",
   };
 }
 
@@ -57,19 +83,28 @@ type Result = { ok: true; redirectUrl: string } | { ok: false; error: string };
  * `test` lets a super admin queue an order without payment while online payments are off.
  */
 export async function startPaidReview(userDb: SupabaseClient, user: { id: string; isSuperAdmin: boolean }, input: {
-  documentId: string; note?: string; test?: boolean;
+  documentId: string; note?: string; test?: boolean; attestation: Attestation; posted: boolean; delivery?: Delivery;
 }): Promise<Result> {
   const doc = await getOwnedDocument(userDb, user.id, input.documentId);
   if (!doc) return { ok: false, error: "Document not found." };
   const settings = await getPaidReviewSettings(userDb);
   if (!settings.enabled) return { ok: false, error: "Reviews by our lawyers aren't available right now." };
+  const q = quote(settings, input.attestation, input.posted);
+  if (!q.ok) return q;
+  if (input.posted && !input.delivery) return { ok: false, error: "Enter the delivery address." };
+  const details = {
+    attestation: input.attestation, posted: input.posted, price_breakdown: q.breakdown,
+    delivery_name: input.posted ? input.delivery!.name : null, delivery_phone: input.posted ? input.delivery!.phone : null,
+    delivery_address: input.posted ? input.delivery!.address : null, delivery_city: input.posted ? input.delivery!.city : null,
+    delivery_postcode: input.posted ? input.delivery!.postcode || null : null,
+  };
   const admin = supabaseAdmin();
   const note = input.note?.trim().slice(0, 1000) || null;
   const app = env().NEXT_PUBLIC_APP_URL;
   const back = `${app}/my-documents/${doc.id}`;
 
   const { data: open } = await admin.from("paid_reviews").select("id,status")
-    .eq("document_id", doc.id).in("status", ["awaiting_payment", "queued", "in_review"]).maybeSingle();
+    .eq("document_id", doc.id).in("status", [...OPEN_STATUSES]).maybeSingle();
   if (open && open.status !== "awaiting_payment") return { ok: false, error: "This document is already with our lawyer." };
 
   const pay = orderPayments();
@@ -79,7 +114,7 @@ export async function startPaidReview(userDb: SupabaseClient, user: { id: string
     if (open) await admin.from("paid_reviews").update({ status: "cancelled", status_reason: "replaced by a test order" }).eq("id", open.id);
     const tracker = `test_${randomBytes(12).toString("hex")}`;
     const { data: row, error } = await admin.from("paid_reviews").insert({
-      user_id: user.id, document_id: doc.id, price_minor: 0, provider: "complimentary", provider_tracker: tracker, note,
+      user_id: user.id, document_id: doc.id, price_minor: 0, provider: "complimentary", provider_tracker: tracker, note, ...details,
     }).select("id").single();
     if (error || !row) return { ok: false, error: "Could not create the review request." };
     await admin.rpc("mark_paid_review_paid", { p_id: row.id, p_tracker: tracker, p_transaction: "admin-test" });
@@ -89,22 +124,23 @@ export async function startPaidReview(userDb: SupabaseClient, user: { id: string
   // Reuse an unpaid order (new payment session) or create one.
   let orderId = open?.id as string | undefined;
   if (orderId) {
-    await admin.from("paid_reviews").update({ note, price_minor: settings.priceMinor }).eq("id", orderId);
+    const { error } = await admin.from("paid_reviews").update({ note, price_minor: q.totalMinor, ...details }).eq("id", orderId);
+    if (error) return { ok: false, error: "Could not update your request." };
   } else {
     const { data: row, error } = await admin.from("paid_reviews").insert({
-      user_id: user.id, document_id: doc.id, price_minor: settings.priceMinor, provider: "safepay", note,
+      user_id: user.id, document_id: doc.id, price_minor: q.totalMinor, provider: "safepay", note, ...details,
     }).select("id").single();
     if (error || !row) return { ok: false, error: error?.code === "23505" ? "This document is already with our lawyer." : "Could not create the review request." };
     orderId = row.id as string;
   }
   try {
     const session = await pay.createOrderCheckout({
-      orderId, amountMinor: settings.priceMinor,
+      orderId, amountMinor: q.totalMinor,
       returnUrl: `${back}?paid_review=${orderId}`, cancelUrl: `${back}?paid_review_cancelled=1`,
     });
     await admin.from("paid_reviews").update({ provider_tracker: session.tracker }).eq("id", orderId);
     await admin.from("audit_logs").insert({ actor_id: user.id, action: "paid_review.checkout", entity_type: "paid_review", entity_id: orderId,
-      metadata: { price_minor: settings.priceMinor } });
+      metadata: { price_minor: q.totalMinor, attestation: input.attestation, posted: input.posted } });
     return { ok: true, redirectUrl: session.redirectUrl };
   } catch (e) {
     logger.error("paid_review.checkout_failed", { error: String(e) });

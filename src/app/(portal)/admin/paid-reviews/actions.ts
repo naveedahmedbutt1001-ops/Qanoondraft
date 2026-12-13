@@ -10,19 +10,45 @@ export type SettingsState = { ok?: string; error?: string };
 
 export async function savePaidReviewSettingsAction(_: SettingsState, form: FormData): Promise<SettingsState> {
   await requireAdmin(["super_admin"]);
+  const price = (label: string, min = 0) => z.coerce.number().min(min, `${label}: enter at least PKR ${min}.`).max(100000, `${label}: that price is too high.`);
   const p = z.object({
     enabled: z.string().optional(),
-    price: z.coerce.number().min(1, "Enter a price of at least PKR 1.").max(100000, "That price is too high."),
+    review: price("Lawyer review", 1), notary: price("Notary attestation"), gazetted: price("Gazetted officer attestation"), delivery: price("Delivery"),
+    notaryOn: z.string().optional(), gazettedOn: z.string().optional(), deliveryOn: z.string().optional(),
     hours: z.coerce.number().int().min(1, "Due time must be at least 1 hour.").max(720, "Due time can be at most 30 days."),
-    text: z.string().trim().min(1, "Describe the turnaround, e.g. 24–48 hours.").max(40),
+    text: z.string().trim().min(1, "Describe the review time, e.g. 24–48 hours.").max(40),
+    dtext: z.string().trim().min(1, "Describe the delivery time, e.g. 3–5 working days.").max(40),
   }).safeParse(Object.fromEntries(form));
   if (!p.success) return { error: p.error.issues[0].message };
-  const { error } = await (await supabaseServer()).rpc("admin_save_paid_review_settings", {
-    p_enabled: p.data.enabled === "on", p_price_minor: Math.round(p.data.price * 100), p_turnaround_hours: p.data.hours, p_turnaround_text: p.data.text,
-  });
+  const d = p.data;
+  const on = (x?: string) => x === "on";
+  if ((on(d.notaryOn) || on(d.gazettedOn)) && !on(d.deliveryOn)) return { error: "Attested documents are posted, so switch on postal delivery too." };
+  const { error } = await (await supabaseServer()).rpc("admin_save_paid_review_settings", { p: {
+    enabled: on(d.enabled), review_minor: Math.round(d.review * 100),
+    notary_enabled: on(d.notaryOn), notary_minor: Math.round(d.notary * 100),
+    gazetted_enabled: on(d.gazettedOn), gazetted_minor: Math.round(d.gazetted * 100),
+    delivery_enabled: on(d.deliveryOn), delivery_minor: Math.round(d.delivery * 100),
+    turnaround_hours: d.hours, turnaround_text: d.text, delivery_text: d.dtext,
+  } });
   if (error) return { error: "Could not save the settings." };
   revalidatePath("/admin/paid-reviews");
-  return { ok: "Saved. New orders use these settings; paid orders keep theirs." };
+  return { ok: "Saved. New orders use these prices; paid orders keep theirs." };
+}
+
+/** Record the next fulfilment step: attested, dispatched (courier + tracking) or delivered. */
+export async function advancePaidReviewAction(form: FormData) {
+  await requireAdmin(["super_admin", "legal_reviewer", "support"]);
+  const step = String(form.get("step"));
+  const { error } = await (await supabaseServer()).rpc("admin_advance_paid_review", {
+    p_id: String(form.get("order")), p_step: step,
+    p_courier: String(form.get("courier") ?? "") || null, p_tracking: String(form.get("tracking") ?? "") || null,
+  });
+  revalidatePath("/admin/paid-reviews");
+  if (error) {
+    const m = error.message.includes("TRACKING_REQUIRED") ? "Enter the courier and tracking number."
+      : error.message.includes("NOT_READY") ? "That step isn't next for this order." : "Could not update the order.";
+    redirect(`/admin/paid-reviews?error=${encodeURIComponent(m)}`);
+  }
 }
 
 /** Start (or continue) an order: opens the review editor. */

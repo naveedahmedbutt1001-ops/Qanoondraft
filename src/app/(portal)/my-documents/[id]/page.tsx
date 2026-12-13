@@ -12,7 +12,7 @@ import { formalityWarnings } from "@/lib/engine";
 import { Button } from "@/components/ui/button";
 import { Alert, Badge, Card, CardBody } from "@/components/ui/primitives";
 import { ConfirmSubmit } from "@/components/ui/confirm-submit";
-import { formatDate, formatPkr } from "@/lib/utils";
+import { formatDate } from "@/lib/utils";
 import { cancelPaidReviewAction, deleteDocumentAction, duplicateDocumentAction, otherLanguageAction, reapplyLawyerAction, requestReviewAction, restoreOriginalAction, revokeReviewAction, startPaidReviewAction } from "../actions";
 import { confirmOnReturn, getPaidReviewSettings, orderPayments, ordersForDocument } from "@/lib/paid-review";
 import { ReviewChoice, type ReviewRequest } from "@/components/review/review-choice";
@@ -64,7 +64,7 @@ export default async function DocumentPage({ params, searchParams }: {
 
       {sp.created && <Alert tone="success">Your document is ready{Number(sp.created) > 1 ? ` — ${sp.created} language versions were created; find the other in My Documents` : ""}. Review it carefully before signing.</Alert>}
       {sp.error && <Alert tone="error">{ERRORS[sp.error] ?? "Something went wrong."}</Alert>}
-      {paidReturn === "paid" && <Alert tone="success">Payment received. Our lawyer will review your document within {paidSettings.turnaroundText}. We&apos;ll notify you when it&apos;s done.</Alert>}
+      {paidReturn === "paid" && <Alert tone="success">Payment received. Our lawyer will review your document within {paidSettings.turnaroundText}. We&apos;ll keep you updated at each step.</Alert>}
       {paidReturn === "pending" && <Alert tone="info">We&apos;re waiting for Safepay to confirm your payment. This usually takes a minute; refresh this page shortly. If you were charged, your review is safe.</Alert>}
       {sp.paid_review_cancelled && <Alert tone="info">Payment cancelled. Your document hasn&apos;t been sent for review.</Alert>}
 
@@ -100,7 +100,8 @@ export default async function DocumentPage({ params, searchParams }: {
         </Card>
         <aside className="space-y-4">
           <ReviewChoice documentId={doc.id} requests={requests} requestAction={requestReviewAction} revokeAction={revokeReviewAction}
-            paid={{ enabled: paidSettings.enabled, price: formatPkr(paidSettings.priceMinor), turnaround: paidSettings.turnaroundText,
+            paid={{ enabled: paidSettings.enabled, pricing: { reviewMinor: paidSettings.reviewMinor, notary: paidSettings.notary, gazetted: paidSettings.gazetted,
+                delivery: paidSettings.delivery, turnaroundText: paidSettings.turnaroundText, deliveryText: paidSettings.deliveryText },
               paymentsOn: !!orderPayments(), isSuperAdmin: account.roles.includes("super_admin"), orders,
               startAction: startPaidReviewAction, cancelAction: cancelPaidReviewAction }} />
           {tpl && formalityWarnings(tpl, "en").length > 0 && (

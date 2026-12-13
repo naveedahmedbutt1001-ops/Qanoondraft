@@ -14,15 +14,28 @@ create temp table pr as select id as doc from public.generated_documents where t
 grant select on pr to authenticated, anon;
 
 do $$ begin
-  assert (public.paid_review_settings()->>'price_minor')::int = 50000, 'default PKR 500';
+  assert (public.paid_review_settings()->>'review_minor')::int + (public.paid_review_settings()->>'notary_minor')::int
+       + (public.paid_review_settings()->>'delivery_minor')::int = 150000, 'default package PKR 1,500';
   assert (public.paid_review_settings()->>'enabled')::boolean, 'enabled by default';
-  raise notice 'PASS default settings: PKR 500, 48 hours';
+  raise notice 'PASS default settings: review 500 + attestation 500 + delivery 500 = PKR 1,500, 48 hours';
 end $$;
 
 -- Server creates an order (service role); a second open order for the same document is refused
 do $$ declare o uuid; r text; begin
-  insert into public.paid_reviews(user_id, document_id, price_minor, provider, provider_tracker, note)
-  values ('00000000-0000-0000-0000-00000000bb02', (select doc from pr), 50000, 'safepay', 'track_test_1', 'Check the witnesses')
+  begin
+    insert into public.paid_reviews(user_id, document_id, price_minor, provider, provider_tracker, attestation, posted)
+    values ('00000000-0000-0000-0000-00000000bb02', (select doc from pr), 150000, 'safepay', 'track_x', 'notary', false);
+    raise exception 'FAIL attestation without posting';
+  exception when check_violation then null; end;
+  begin
+    insert into public.paid_reviews(user_id, document_id, price_minor, provider, provider_tracker, attestation, posted)
+    values ('00000000-0000-0000-0000-00000000bb02', (select doc from pr), 150000, 'safepay', 'track_x', 'notary', true);
+    raise exception 'FAIL posting without an address';
+  exception when check_violation then null; end;
+  insert into public.paid_reviews(user_id, document_id, price_minor, price_breakdown, provider, provider_tracker, note, attestation, posted,
+                                  delivery_name, delivery_phone, delivery_address, delivery_city, delivery_postcode)
+  values ('00000000-0000-0000-0000-00000000bb02', (select doc from pr), 150000, '{"review":50000,"attestation":50000,"delivery":50000}', 'safepay', 'track_test_1',
+          'Check the witnesses', 'notary', true, 'Sample Name', '0300 1234567', 'House 1, Street 2, Model Town', 'Lahore', '54000')
   returning id into o;
   begin
     insert into public.paid_reviews(user_id, document_id, price_minor, provider, provider_tracker)
@@ -69,7 +82,8 @@ end $$;
 set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000ee05';
 do $$ declare q jsonb; s jsonb; begin
   q := public.admin_list_paid_reviews('open');
-  assert jsonb_array_length(q) = 1 and q->0->>'status' = 'queued' and q->0->'customer'->>'email' = 'b@example.test' or jsonb_array_length(q) = 1, 'queue: ' || q::text;
+  assert jsonb_array_length(q) = 1, 'queue: ' || q::text;
+  assert q->0->>'attestation' = 'notary' and (q->0->>'posted')::boolean and q->0->'delivery'->>'city' = 'Lahore', 'reviewer sees the package and address';
   assert q->0->>'note' = 'Check the witnesses';
   s := public.admin_start_paid_review((q->0->>'id')::uuid);
   assert s->>'document_id' = (select doc::text from pr);
@@ -81,7 +95,7 @@ set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000ee06';
 do $$ begin
   begin perform public.admin_start_paid_review((select id from public.paid_reviews limit 1)); raise exception 'FAIL took over';
   exception when others then if sqlerrm not like '%ASSIGNED_TO_SOMEONE_ELSE%' then raise; end if; end;
-  begin perform public.admin_save_paid_review_settings(true, 60000, 48, '24–48 hours'); raise exception 'FAIL reviewer changed price';
+  begin perform public.admin_save_paid_review_settings('{}'::jsonb); raise exception 'FAIL reviewer changed price';
   exception when insufficient_privilege then null; end;
   begin perform public.admin_refund_paid_review((select id from public.paid_reviews limit 1), 'x'); raise exception 'FAIL reviewer refunded';
   exception when insufficient_privilege then null; end;
@@ -98,19 +112,58 @@ do $$ declare o uuid; l uuid; begin
   update public.paid_reviews set review_link_id = l where id = o;
   insert into public.document_lawyer_reviews(link_id, document_id, lawyer_name, decision, comments)
   values (l, (select doc from pr), 'Adv. Reviewer', 'approved', null);
-  assert (select status = 'completed' and completed_at is not null from public.paid_reviews where id = o), 'completed by decision';
-  raise notice 'PASS the reviewer''s decision completes the order';
+  assert (select status = 'reviewed' and reviewed_at is not null from public.paid_reviews where id = o), 'reviewed by decision';
+  raise notice 'PASS the reviewer''s decision finishes the review step';
+end $$;
+
+-- Attestation, dispatch and delivery, in order, each notifying the customer
+set role authenticated;
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000ee05';
+do $$ declare o uuid; n int; begin
+  select id into o from public.paid_reviews where provider_tracker = 'track_test_1';
+  select count(*) into n from public.user_notifications;
+  begin perform public.admin_advance_paid_review(o, 'delivered'); raise exception 'FAIL skipped steps';
+  exception when others then if sqlerrm not like '%NOT_READY%' then raise; end if; end;
+  perform public.admin_advance_paid_review(o, 'attested');
+  begin perform public.admin_advance_paid_review(o, 'dispatched', 'TCS', ''); raise exception 'FAIL dispatch without tracking';
+  exception when others then if sqlerrm not like '%TRACKING_REQUIRED%' then raise; end if; end;
+  perform public.admin_advance_paid_review(o, 'dispatched', 'TCS', 'TCS-123456');
+  perform public.admin_advance_paid_review(o, 'delivered');
+  raise notice 'PASS staff record attestation, dispatch (with tracking) and delivery in order';
+end $$;
+reset role;
+do $$ declare o uuid; begin
+  select id into o from public.paid_reviews where provider_tracker = 'track_test_1';
+  assert (select status = 'delivered' and tracking_number = 'TCS-123456' and attested_at is not null from public.paid_reviews where id = o);
+  assert (select count(*) from public.user_notifications where kind = 'paid_review' and (title like '%attested%' or title like '%on its way%' or title like '%delivered%')) = 3, 'customer notified at each step';
+  raise notice 'PASS the customer is notified at each step';
+end $$;
+
+-- Review only (no attestation, no post): the decision completes the order
+do $$ declare o uuid; l uuid; begin
+  insert into public.paid_reviews(user_id, document_id, price_minor, provider, provider_tracker)
+  values ('00000000-0000-0000-0000-00000000bb02', (select doc from pr), 50000, 'safepay', 'track_review_only') returning id into o;
+  perform public.mark_paid_review_paid(o, 'track_review_only', 't');
+  insert into public.document_review_links(document_id, user_id, token_hash, lawyer_name, lawyer_email, expires_at, paid_review)
+  values ((select doc from pr), '00000000-0000-0000-0000-00000000bb02', 'hash-paid-2', 'QanoonDraft legal team', 'reviewer@example.test', now() + interval '14 days', true)
+  returning id into l;
+  update public.paid_reviews set review_link_id = l, status = 'in_review' where id = o;
+  insert into public.document_lawyer_reviews(link_id, document_id, lawyer_name, decision, comments) values (l, (select doc from pr), 'Adv. Reviewer', 'approved', null);
+  assert (select status = 'completed' from public.paid_reviews where id = o), 'review-only completes';
+  raise notice 'PASS a review-only order completes with the decision';
 end $$;
 
 -- Super admin: settings and refunds
 set role authenticated;
 set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000aa01';
 do $$ declare o uuid; begin
-  perform public.admin_save_paid_review_settings(true, 70000, 24, '24 hours');
-  assert (public.paid_review_settings()->>'price_minor')::int = 70000;
-  begin perform public.admin_save_paid_review_settings(true, 50, 24, 'x'); raise exception 'FAIL tiny price';
+  perform public.admin_save_paid_review_settings('{"enabled":true,"review_minor":70000,"notary_enabled":true,"notary_minor":60000,"gazetted_enabled":false,"gazetted_minor":0,"delivery_enabled":true,"delivery_minor":40000,"turnaround_hours":24,"turnaround_text":"24 hours","delivery_text":"3–5 working days"}');
+  assert (public.paid_review_settings()->>'review_minor')::int = 70000 and (public.paid_review_settings()->>'gazetted_enabled')::boolean = false;
+  begin perform public.admin_save_paid_review_settings('{"enabled":true,"review_minor":50,"notary_minor":0,"gazetted_minor":0,"delivery_minor":0,"turnaround_hours":24,"turnaround_text":"x","delivery_text":"x"}'); raise exception 'FAIL tiny price';
   exception when others then if sqlerrm not like '%PRICE_OUT_OF_RANGE%' then raise; end if; end;
-  assert jsonb_array_length(public.admin_list_paid_reviews('done')) = 1;
+  begin perform public.admin_save_paid_review_settings('{"enabled":true,"review_minor":50000,"notary_enabled":true,"notary_minor":0,"gazetted_minor":0,"delivery_enabled":false,"delivery_minor":0,"turnaround_hours":24,"turnaround_text":"x","delivery_text":"x"}'); raise exception 'FAIL attestation without delivery';
+  exception when others then if sqlerrm not like '%ATTESTATION_NEEDS_DELIVERY%' then raise; end if; end;
+  assert jsonb_array_length(public.admin_list_paid_reviews('done')) = 2;
   raise notice 'PASS super admin changes price and turnaround';
 end $$;
 reset role;
@@ -137,7 +190,7 @@ do $$ begin
 end $$;
 set role anon;
 do $$ begin
-  assert (public.paid_review_settings()->>'price_minor')::int = 70000, 'visitors read the price';
+  assert (public.paid_review_settings()->>'review_minor')::int = 70000, 'visitors read the prices';
   begin perform public.admin_list_paid_reviews('open'); raise exception 'FAIL anon listed';
   exception when insufficient_privilege then null; end;
   raise notice 'PASS visitors read the price only';

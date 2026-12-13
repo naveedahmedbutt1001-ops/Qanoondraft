@@ -1,5 +1,5 @@
 "use client";
-import { useActionState, useRef, useState } from "react";
+import { useActionState, useRef, useState, useTransition } from "react";
 import { BadgeCheck, CheckCircle2, Clock, CreditCard, Eye, FileDown, FileText, Loader2, Mail, PencilLine, Printer, Scale, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Alert, Badge, Card, CardBody, Input, Label } from "@/components/ui/primitives";
@@ -21,7 +21,10 @@ export type ReviewRequest = {
  * Legal review is optional and never blocks printing.
  */
 export type PaidReviewProps = {
-  enabled: boolean; price: string; turnaround: string; paymentsOn: boolean; isSuperAdmin: boolean; orders: PaidReviewOrder[];
+  enabled: boolean; paymentsOn: boolean; isSuperAdmin: boolean; orders: PaidReviewOrder[];
+  /** Prices in paisa and options, from Admin → Paid reviews. */
+  pricing: { reviewMinor: number; notary: { enabled: boolean; minor: number }; gazetted: { enabled: boolean; minor: number };
+    delivery: { enabled: boolean; minor: number }; turnaroundText: string; deliveryText: string };
   startAction: (s: PaidReviewState, f: FormData) => Promise<PaidReviewState>;
   cancelAction: (f: FormData) => Promise<void>;
 };
@@ -35,11 +38,11 @@ export function ReviewChoice({ documentId, requests: all, requestAction, revokeA
   // Reviews by our own lawyers have their own tab; the "my lawyer" list shows the customer's lawyers only.
   const requests = all.filter((r) => !r.paid_review);
   const showPaid = !!paid && (paid.enabled || paid.orders.length > 0);
-  const paidActive = paid?.orders.some((o) => ["awaiting_payment", "queued", "in_review", "completed"].includes(o.status));
+  const paidActive = paid?.orders.some((o) => o.status !== "cancelled" && o.status !== "refunded");
   const [mode, setMode] = useState<"self" | "lawyer" | "ours">(showPaid && paidActive ? "ours" : requests.length ? "lawyer" : "self");
   const [state, action, pending] = useActionState<ReviewRequestState, FormData>(requestAction, {});
   const latest = requests[0];
-  const tabs = ([["self", "Review it myself", Eye], ["lawyer", "Send to my lawyer", Scale], ["ours", `Our lawyer · ${paid?.price ?? ""}`, BadgeCheck]] as const)
+  const tabs = ([["self", "Review it myself", Eye], ["lawyer", "Send to my lawyer", Scale], ["ours", "Our lawyer + attestation", BadgeCheck]] as const)
     .filter(([m]) => m !== "ours" || showPaid);
 
   return (
@@ -122,66 +125,151 @@ function RequestItem({ r, documentId, revokeAction }: { r: ReviewRequest; docume
 const dueLabel = (iso: string | null) => iso
   ? new Intl.DateTimeFormat("en-PK", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Karachi" }).format(new Date(iso))
   : "";
+const pkr = (minor: number) => `PKR ${new Intl.NumberFormat("en-PK", { maximumFractionDigits: 0 }).format(minor / 100)}`;
+const ATTEST = { none: "No attestation", notary: "Notary public", gazetted: "Gazetted officer" } as const;
 
-/** Review by QanoonDraft's own lawyers: a fixed price per document. */
-function PaidReview({ documentId, enabled, price, turnaround, paymentsOn, isSuperAdmin, orders, startAction, cancelAction }: PaidReviewProps & { documentId: string }) {
-  const [state, run, pending] = useActionState<PaidReviewState, FormData>(startAction, {});
+/** The steps of an order, as the customer sees them. */
+function Steps({ o }: { o: PaidReviewOrder }) {
+  const steps: [string, string | null, boolean][] = [
+    ["Paid", o.paid_at, true],
+    ["Reviewed by our lawyer", o.reviewed_at, true],
+    [`Attested (${ATTEST[o.attestation]})`, o.attested_at, o.attestation !== "none"],
+    [o.courier ? `Posted · ${o.courier} ${o.tracking_number ?? ""}` : "Posted to you", o.dispatched_at, o.posted],
+    ["Delivered", o.delivered_at, o.posted],
+  ];
+  const shown = steps.filter((s) => s[2]);
+  const next = shown.findIndex((s) => !s[1]);
+  return (
+    <ol className="space-y-1.5">
+      {shown.map(([label, at], i) => (
+        <li key={label} className={cn("flex items-start gap-2", !at && i !== next && "text-muted")}>
+          {at ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-700" /> : i === next ? <Clock className="mt-0.5 size-4 shrink-0 text-gold-600" /> : <span className="mt-1.5 size-2.5 shrink-0 rounded-full border border-line" />}
+          <span>{label}{at ? <span className="text-xs text-muted"> · {new Date(at).toLocaleDateString("en-PK", { day: "numeric", month: "short" })}</span> : null}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** Review by QanoonDraft's own lawyers, with optional attestation and a posted hard copy. */
+function PaidReview({ documentId, enabled, pricing, paymentsOn, isSuperAdmin, orders, startAction, cancelAction }: PaidReviewProps & { documentId: string }) {
+  // Submitted by hand (not as a form action) so an error doesn't reset what the customer typed.
+  const [state, setState] = useState<PaidReviewState>({});
+  const [pending, startTransition] = useTransition();
+  const submit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    startTransition(async () => { setState(await startAction({}, fd)); });
+  };
   const testFlag = useRef<HTMLInputElement>(null);
-  const open = orders.find((o) => o.status === "queued" || o.status === "in_review");
+  const live = orders.find((o) => ["queued", "in_review", "reviewed", "attested", "dispatched"].includes(o.status));
   const unpaid = orders.find((o) => o.status === "awaiting_payment");
-  const done = orders.find((o) => o.status === "completed");
-  const refunded = !open && !done ? orders.find((o) => o.status === "refunded") : undefined;
-  const canOrder = enabled && !open;
+  const done = !live ? orders.find((o) => o.status === "delivered" || o.status === "completed") : undefined;
+  const refunded = !live && !done ? orders.find((o) => o.status === "refunded") : undefined;
+  const canOrder = enabled && !live;
+
+  const firstAttest = pricing.notary.enabled ? "notary" : pricing.gazetted.enabled ? "gazetted" : "none";
+  const [attestation, setAttestation] = useState<"none" | "notary" | "gazetted">(unpaid?.attestation ?? firstAttest);
+  const [postWanted, setPost] = useState<boolean>(unpaid?.posted ?? pricing.delivery.enabled);
+  const posted = attestation !== "none" || (pricing.delivery.enabled && postWanted);
+  const total = pricing.reviewMinor + (attestation === "none" ? 0 : pricing[attestation].minor) + (posted ? pricing.delivery.minor : 0);
 
   return (
     <div className="space-y-4 text-sm">
-      {open && (
-        <div className={cn("rounded-lg border p-3", open.status === "in_review" ? "border-gold-500 bg-gold-100" : "border-emerald-200 bg-emerald-50")}>
-          <p className="flex items-center gap-1.5 font-medium text-navy-900">
-            {open.status === "in_review" ? <><PencilLine className="size-4" />Our lawyer is reviewing your document</> : <><CheckCircle2 className="size-4 text-emerald-700" />Paid: your document is in the queue</>}
+      {live && (
+        <div className="rounded-lg border border-line bg-navy-50 p-3">
+          <p className="mb-2 flex items-center gap-1.5 font-medium text-navy-900">
+            {live.status === "in_review" ? <><PencilLine className="size-4" />Our lawyer is reviewing your document</> : <><BadgeCheck className="size-4 text-gold-600" />Your order</>}
           </p>
-          <p className="mt-1 text-muted">You&apos;ll get a reply by <b className="text-ink">{dueLabel(open.due_at)}</b>. We&apos;ll notify you here and by email.</p>
-          {open.status === "in_review" && <a href="#lawyer-review" className="mt-1 inline-block text-xs text-navy-800 underline">See the changes so far</a>}
+          <Steps o={live} />
+          {(live.status === "queued" || live.status === "in_review") && <p className="mt-2 text-muted">Review due by <b className="text-ink">{dueLabel(live.due_at)}</b>.</p>}
+          {live.status === "in_review" && <a href="#lawyer-review" className="mt-1 inline-block text-xs text-navy-800 underline">See the changes so far</a>}
         </div>
       )}
-      {done && !open && (
-        <Alert tone="success"><BadgeCheck className="me-1 inline size-4" />Reviewed by our lawyer{done.completed_at ? ` on ${new Date(done.completed_at).toLocaleDateString("en-PK", { dateStyle: "medium" })}` : ""}. <a href="#lawyer-review" className="underline">See their changes and comments</a>.</Alert>
+      {done && (
+        <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+          <p className="font-medium text-emerald-900">{done.status === "delivered" ? "Delivered" : "Reviewed by our lawyer"}</p>
+          <Steps o={done} />
+          <a href="#lawyer-review" className="text-xs text-navy-800 underline">See the lawyer&apos;s changes and comments</a>
+        </div>
       )}
-      {refunded && <Alert tone="info">Your earlier paid review was cancelled and refunded{refunded.status_reason ? `: ${refunded.status_reason}` : "."}</Alert>}
+      {refunded && <Alert tone="info">Your earlier order was cancelled and refunded{refunded.status_reason ? `: ${refunded.status_reason}` : "."}</Alert>}
 
       {canOrder && (
-        <form action={run} className="space-y-3">
+        <form onSubmit={submit} className="space-y-4">
           <input type="hidden" name="id" value={documentId} />
           <input type="hidden" name="test" ref={testFlag} defaultValue="" />
           <div>
-            <p className="font-medium text-navy-900">{done ? "Want another review?" : "Have one of our lawyers check this document"}</p>
-            <ul className="mt-2 space-y-1.5 text-muted">
-              <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-gold-600" />A qualified Pakistani lawyer reads your draft</li>
-              <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-gold-600" />They correct the wording directly and add comments</li>
-              <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-gold-600" />Approved, or a revised version, within <b className="text-ink">{turnaround}</b></li>
-            </ul>
+            <p className="font-medium text-navy-900">{done ? "Order again" : "Let us handle it"}</p>
+            <p className="mt-1 text-muted">A qualified Pakistani lawyer checks your draft and corrects the wording within {pricing.turnaroundText}.{posted ? ` We then ${attestation === "none" ? "print it and post it" : "print it, have it attested and post it"} to you within ${pricing.deliveryText}.` : ""}</p>
           </div>
-          <div><Label htmlFor="pr-note">Anything to focus on? (optional)</Label>
-            <textarea id="pr-note" name="note" rows={3} maxLength={1000} defaultValue={unpaid?.note ?? ""} className="w-full rounded-lg border border-line p-3 text-sm"
-              placeholder="e.g. Please check the property description and that the powers are wide enough." /></div>
+
+          <fieldset className="space-y-1.5">
+            <legend className="mb-1 font-medium text-ink">Lawyer review</legend>
+            <p className="flex justify-between rounded-lg border border-line px-3 py-2"><span>Included</span><span>{pkr(pricing.reviewMinor)}</span></p>
+          </fieldset>
+
+          {(pricing.notary.enabled || pricing.gazetted.enabled) && (
+            <fieldset className="space-y-1.5">
+              <legend className="mb-1 font-medium text-ink">Attestation</legend>
+              {(["notary", "gazetted", "none"] as const).filter((a) => a === "none" || pricing[a].enabled).map((a) => (
+                <label key={a} className={cn("flex cursor-pointer items-center justify-between rounded-lg border px-3 py-2", attestation === a ? "border-navy-900 bg-navy-50" : "border-line")}>
+                  <span className="flex items-center gap-2"><input type="radio" name="attestation" value={a} checked={attestation === a} onChange={() => setAttestation(a)} className="accent-navy-900" />{ATTEST[a]}</span>
+                  <span className="whitespace-nowrap text-muted">{a === "none" ? "—" : `+ ${pkr(pricing[a].minor)}`}</span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {!(pricing.notary.enabled || pricing.gazetted.enabled) && <input type="hidden" name="attestation" value="none" />}
+
+          {pricing.delivery.enabled && (
+            <fieldset className="space-y-2">
+              <legend className="mb-1 font-medium text-ink">Hard copy by post (within Pakistan)</legend>
+              <label className={cn("flex items-center justify-between rounded-lg border px-3 py-2", posted ? "border-navy-900 bg-navy-50" : "border-line", attestation !== "none" ? "cursor-default" : "cursor-pointer")}>
+                <span className="flex items-center gap-2">
+                  <input type="checkbox" name="posted" checked={posted} disabled={attestation !== "none"} onChange={(e) => setPost(e.target.checked)} className="accent-navy-900" />
+                  Post it to me{attestation !== "none" ? " (needed for attestation)" : ""}
+                </span>
+                <span className="whitespace-nowrap text-muted">+ {pkr(pricing.delivery.minor)}</span>
+              </label>
+              {posted && (
+                <div className="space-y-2 rounded-lg border border-line p-3">
+                  <div><Label htmlFor="d-name">Recipient&apos;s name</Label><Input id="d-name" name="dName" required maxLength={120} /></div>
+                  <div><Label htmlFor="d-phone">Phone (for the courier)</Label><Input id="d-phone" name="dPhone" type="tel" inputMode="tel" dir="ltr" required placeholder="0300 1234567" /></div>
+                  <div><Label htmlFor="d-address">Address</Label>
+                    <textarea id="d-address" name="dAddress" required rows={2} maxLength={400} className="w-full rounded-lg border border-line p-2 text-sm" placeholder="House, street, area" /></div>
+                  <div className="grid grid-cols-[1fr_7rem] gap-2">
+                    <div><Label htmlFor="d-city">City</Label><Input id="d-city" name="dCity" required maxLength={80} /></div>
+                    <div><Label htmlFor="d-post">Postal code</Label><Input id="d-post" name="dPostcode" inputMode="numeric" maxLength={5} dir="ltr" placeholder="optional" /></div>
+                  </div>
+                </div>
+              )}
+            </fieldset>
+          )}
+
+          <div><Label htmlFor="pr-note">Anything for our lawyer to focus on? (optional)</Label>
+            <textarea id="pr-note" name="note" rows={2} maxLength={1000} defaultValue={unpaid?.note ?? ""} className="w-full rounded-lg border border-line p-2 text-sm"
+              placeholder="e.g. Please check the property description." /></div>
+
+          <p className="flex items-baseline justify-between border-t border-line pt-3 font-medium text-navy-900"><span>Total</span><span className="text-lg">{pkr(total)}</span></p>
           {state.error && <Alert tone="error">{state.error}</Alert>}
           {unpaid && paymentsOn && <p className="text-xs text-amber-800">Your earlier payment wasn&apos;t completed. You can try again.</p>}
           {paymentsOn ? (
-            <Button type="submit" className="w-full" disabled={pending} onClick={() => { if (testFlag.current) testFlag.current.value = ""; }}>{pending ? <Loader2 className="animate-spin" /> : <CreditCard />}Pay {price} and send for review</Button>
+            <Button type="submit" className="w-full" disabled={pending} onClick={() => { if (testFlag.current) testFlag.current.value = ""; }}>{pending ? <Loader2 className="animate-spin" /> : <CreditCard />}Pay {pkr(total)}</Button>
           ) : (
             <Button type="button" className="w-full" disabled>Coming soon: online payment</Button>
           )}
           {!paymentsOn && isSuperAdmin && (
             <Button type="submit" variant="outline" className="w-full" disabled={pending} onClick={() => { if (testFlag.current) testFlag.current.value = "1"; }}>Send as a test order (admin, no payment)</Button>
           )}
-          <p className="text-xs text-muted">{price} per document, paid securely through Safepay. Our lawyer reviews the wording of this draft; it isn&apos;t advice on your wider matter.</p>
+          <p className="text-xs text-muted">Paid securely through Safepay. Our lawyer reviews the wording of this document; it isn&apos;t advice on your wider matter.</p>
         </form>
       )}
       {unpaid && paymentsOn && (
         <form action={cancelAction}><input type="hidden" name="id" value={documentId} /><input type="hidden" name="order" value={unpaid.id} />
           <button className="text-xs text-muted hover:underline">Cancel unpaid request</button></form>
       )}
-      {!enabled && !open && <p className="text-muted">Reviews by our lawyers aren&apos;t available right now.</p>}
+      {!enabled && !live && <p className="text-muted">This service isn&apos;t available right now.</p>}
     </div>
   );
 }
