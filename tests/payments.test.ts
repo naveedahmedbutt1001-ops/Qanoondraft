@@ -142,3 +142,54 @@ test("Safepay: documented envelope shapes, event id, plan guard, checkout link",
   assert.equal(u.searchParams.get("reference"), "ref-1");
   assert.equal(u.searchParams.get("env"), "sandbox");
 });
+
+test("Safepay one-off payment (paid lawyer review): session, checkout link, webhook, status check", async () => {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  const fake = (async (url: string, init?: RequestInit) => {
+    calls.push({ url, init });
+    if (url.endsWith("/client/passport/v1/token")) return new Response(JSON.stringify({ data: "tbt_123" }));
+    if (url.endsWith("/order/payments/v3/")) return new Response(JSON.stringify({ data: { tracker: { token: "track_abc" } } }));
+    if (url.includes("/reporter/api/v1/payments/track_abc")) return new Response(JSON.stringify({ data: { tracker: { token: "track_abc", state: "TRACKER_ENDED" } } }));
+    if (url.includes("/reporter/api/v1/payments/track_new")) return new Response(JSON.stringify({ data: { tracker: { token: "track_new", state: "TRACKER_STARTED" } } }));
+    return new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  const noKey = new SafepayProvider({ env: "sandbox", secretKey: "sk", webhookSecret: SECRET, planId: "", fetchImpl: fake });
+  assert.equal(noKey.supportsOrders, false, "needs the public key");
+  const sp = new SafepayProvider({ env: "sandbox", secretKey: "sk", webhookSecret: SECRET, planId: "", publicKey: "pub_1", fetchImpl: fake });
+  assert.equal(sp.supportsOrders, true);
+
+  const order = "11111111-2222-4333-8444-555555555555";
+  const s = await sp.createOrderCheckout({ orderId: order, amountMinor: 50000, returnUrl: "https://app.test/my-documents/d?paid_review=" + order, cancelUrl: "https://app.test/my-documents/d?paid_review_cancelled=1" });
+  assert.equal(s.tracker, "track_abc");
+  const session = calls.find((c) => c.url.endsWith("/order/payments/v3/"))!;
+  assert.equal((session.init!.headers as Record<string, string>)["X-SFPY-MERCHANT-SECRET"], "sk");
+  const body = JSON.parse(String(session.init!.body));
+  assert.deepEqual({ k: body.merchant_api_key, a: body.amount, c: body.currency, m: body.mode, o: body.metadata.order_id, src: body.metadata.source },
+    { k: "pub_1", a: 50000, c: "PKR", m: "payment", o: order, src: "hosted" });
+  const u = new URL(s.redirectUrl);
+  assert.equal(u.origin + u.pathname, "https://sandbox.api.getsafepay.com/embedded/");
+  assert.equal(u.searchParams.get("tracker"), "track_abc");
+  assert.equal(u.searchParams.get("tbt"), "tbt_123");
+  assert.equal(u.searchParams.get("environment"), "sandbox");
+  assert.equal(u.searchParams.get("order_id"), order);
+  assert.match(u.searchParams.get("redirect_url")!, /paid_review=/);
+
+  assert.equal(await sp.trackerPaid("track_abc"), true);
+  assert.equal(await sp.trackerPaid("track_new"), false);
+  assert.equal(await sp.trackerPaid("track_unknown"), null, "unknown when Safepay can't answer");
+
+  // Documented payment.succeeded payload -> order.paid with our order id and the tracker
+  const paid = JSON.stringify({ token: "evt_1", type: "payment.succeeded", data: { tracker: "track_abc", state: "TRACKER_ENDED", amount: 50000, currency: "PKR", metadata: { order_id: order, source: "hosted" } } });
+  const e = await sp.verifyWebhook(paid, new Headers({ "X-SFPY-SIGNATURE": sign(paid) }));
+  assert.equal(e?.type, "order.paid");
+  assert.equal(e?.reference, order);
+  assert.equal(e?.orderTracker, "track_abc");
+  assert.equal(e?.amountMinor, 50000);
+  assert.equal(await sp.verifyWebhook(paid, new Headers({ "X-SFPY-SIGNATURE": "00".repeat(64) })), null, "forged payment refused");
+
+  // Subscription charges are unchanged
+  const sub = JSON.stringify({ type: "subscription.payment.succeeded", data: { reference: order, plan_id: "plan_x", tracker: "track_s", amount: 120000 } });
+  const se = await sp.verifyWebhook(sub, new Headers({ "X-SFPY-SIGNATURE": sign(sub) }));
+  assert.equal(se?.type, "payment.succeeded");
+  assert.equal(se?.orderTracker, undefined);
+});

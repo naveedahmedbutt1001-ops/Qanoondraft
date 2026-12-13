@@ -28,6 +28,7 @@ export type NormalizedEventType =
   | "subscription.past_due"
   | "subscription.canceled"  // no further renewals; paid period remains
   | "subscription.ended"     // provider has ended it
+  | "order.paid"             // a one-off payment (e.g. a paid lawyer review) succeeded
   | "ignored";
 
 export interface NormalizedEvent {
@@ -44,6 +45,8 @@ export interface NormalizedEvent {
   currency?: string;
   failureReason?: string;
   occurredAt: Date;
+  /** One-off payments: the provider's payment session (Safepay tracker). */
+  orderTracker?: string;
   /** Payload with card and personal fields removed, for storage. */
   sanitizedPayload: Record<string, unknown>;
 }

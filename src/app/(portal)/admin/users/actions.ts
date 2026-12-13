@@ -44,3 +44,21 @@ export async function revokeAccessAction(_: ActionState, form: FormData): Promis
   revalidatePath("/admin/users");
   return r.error ? r : { ok: "Complimentary access revoked." };
 }
+
+export async function setStaffRoleAction(_: ActionState, form: FormData): Promise<ActionState> {
+  await requireAdmin(["super_admin"]);
+  const p = z.object({
+    user: z.string().uuid(),
+    role: z.enum(["super_admin", "content_admin", "legal_reviewer", "support"]),
+    on: z.enum(["1", "0"]),
+    credentials: z.string().trim().max(200).optional(),
+  }).safeParse(Object.fromEntries(form));
+  if (!p.success) return { error: "Choose a role." };
+  const r = await rpc("admin_set_staff_role", { p_user: p.data.user, p_role: p.data.role, p_on: p.data.on === "1", p_credentials: p.data.credentials || null });
+  revalidatePath(`/admin/users/${p.data.user}`);
+  if (r.error) {
+    return { error: r.error.includes("CREDENTIALS_REQUIRED") ? "Enter the lawyer's credentials, e.g. “Advocate High Court, Lahore”."
+      : r.error.includes("CANNOT_REMOVE_OWN") ? "You can't remove your own super admin role." : r.error };
+  }
+  return { ok: p.data.on === "1" ? "Role added." : "Role removed." };
+}

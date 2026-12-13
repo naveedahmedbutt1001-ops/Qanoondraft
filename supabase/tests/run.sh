@@ -34,4 +34,5 @@ psql -At -d "$DB2" -c "select json_agg(public.get_template_definition_v2(t.publi
   | (cd "$ROOT" && node --import tsx scripts/check-library-roundtrip.ts)
 $P -d "$DB2" -f tests/plans_ai_test.sql
 $P -d "$DB2" -f tests/choose_plan_test.sql
+$P -d "$DB2" -f tests/paid_review_test.sql
 echo "All database tests passed."

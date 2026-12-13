@@ -2,7 +2,7 @@ import {
   AlignmentType, Document, Footer, Packer, PageNumber, Paragraph, TextRun,
 } from "docx";
 import type { DocumentModel } from "../types";
-import { DEFAULT_LATIN_FONT, DEFAULT_URDU_FONT } from "./html";
+import { DEFAULT_LATIN_FONT, DEFAULT_URDU_FONT, PAPER, type PaperLayout } from "./html";
 
 /**
  * Editable DOCX output.
@@ -16,7 +16,11 @@ import { DEFAULT_LATIN_FONT, DEFAULT_URDU_FONT } from "./html";
 export interface DocxOptions {
   urduFont?: { family: string; data?: Uint8Array };
   latinFont?: { family: string };
+  /** Printed layout (default: stamp paper, Legal size). */
+  paper?: PaperLayout;
 }
+
+const MM = (mm: number) => Math.round((mm * 1440) / 25.4);   // twips
 
 const HALF_POINTS = (pt: number) => pt * 2;
 
@@ -49,6 +53,13 @@ export async function renderDocx(doc: DocumentModel, opts: DocxOptions = {}): Pr
   const spacing = { after: 160, line: rtl ? 400 : 320 };
   const justify = rtl ? AlignmentType.BOTH : AlignmentType.JUSTIFIED;
   const children: Paragraph[] = [];
+  const paper = PAPER[opts.paper ?? "stamp-legal"];
+
+  // Stamp paper: page 1 starts below the printed stamp (Word has one top margin per
+  // section, so the extra space is a spacer at the top of the first page).
+  if (paper.firstTopMm > paper.topMm) {
+    children.push(new Paragraph({ spacing: { before: MM(paper.firstTopMm - paper.topMm) - 240, after: 0, line: 240 }, children: [] }));
+  }
 
   if (doc.watermark) {
     children.push(new Paragraph({
@@ -79,7 +90,7 @@ export async function renderDocx(doc: DocumentModel, opts: DocxOptions = {}): Pr
       }));
     } else if (b.kind === "signature_block" || b.kind === "witness_block") {
       children.push(new Paragraph({
-        bidirectional: rtl, spacing: { before: 480, after: 160, line: spacing.line }, keepLines: true,
+        bidirectional: rtl, spacing: { before: 720, after: 160, line: rtl ? 480 : 400 }, keepLines: true,
         children: runs(b.text),
       }));
     } else {
@@ -87,24 +98,21 @@ export async function renderDocx(doc: DocumentModel, opts: DocxOptions = {}): Pr
     }
   }
 
-  children.push(new Paragraph({
-    bidirectional: rtl, spacing: { before: 480 },
-    border: { top: { style: "single", size: 4, color: "BBBBBB", space: 6 } },
-    children: [run(doc.footerNote, { size: HALF_POINTS(9), color: "555555" })],
-  }));
-
   const pageLabel = rtl ? "صفحہ " : "Page ";
   const document = new Document({
     creator: "Legal drafting platform",
     title: doc.title,
-    description: `Template v${doc.meta.versionNumber} (${doc.meta.versionId})`,
     fonts: opts.urduFont?.data && rtl
       ? [{ name: urdu, data: Buffer.from(opts.urduFont.data), characterSet: "00" as never }]
       : undefined,
     styles: { default: { document: { run: { font, size, sizeComplexScript: size, rightToLeft: rtl } } } },
     sections: [{
       properties: {
-        page: { margin: { top: 1418, bottom: 1247, left: 1247, right: 1247 } },  // 25/22 mm
+        page: {
+          size: paper.size === "legal" ? { width: MM(215.9), height: MM(355.6) } : { width: MM(210), height: MM(297) },
+          // Binding margin on the side where lines start.
+          margin: { top: MM(paper.topMm), bottom: MM(paper.bottomMm), left: MM(rtl ? paper.outerMm : paper.innerMm), right: MM(rtl ? paper.innerMm : paper.outerMm) },
+        },
       },
       footers: {
         default: new Footer({

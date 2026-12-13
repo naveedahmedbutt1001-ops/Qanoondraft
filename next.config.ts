@@ -17,7 +17,7 @@ const securityHeaders = [
       "font-src 'self' data:",
       `connect-src 'self' ${process.env.NEXT_PUBLIC_SUPABASE_URL ?? ""}${process.env.NODE_ENV === "development" ? " ws: wss:" : ""}`,
       "frame-ancestors 'none'",
-      "form-action 'self' https://*.getsafepay.com https://whop.com https://*.whop.com",
+      "form-action 'self' https://getsafepay.com https://*.getsafepay.com https://whop.com https://*.whop.com",
     ].join("; "),
   },
 ];

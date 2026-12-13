@@ -5,7 +5,7 @@ import { decryptJson, encryptJson, keyring } from "@/lib/crypto";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { assemble, validateForm, type DocumentBlock, type DocumentModel, type FormData, type Lang, type ValidationError } from "@/lib/engine";
 import { renderDocx } from "@/lib/engine/render/docx";
-import { renderHtml } from "@/lib/engine/render/html";
+import { renderHtml, type PaperLayout } from "@/lib/engine/render/html";
 import { renderPdf } from "@/lib/engine/render/pdf";
 import { loadDefinition, type LoadedTemplate } from "@/lib/templates/load";
 import { pdfEngine, renderFonts } from "./render-config";
@@ -197,12 +197,21 @@ export async function documentModel(db: SupabaseClient, userId: string, doc: Doc
   return { model, original };
 }
 
-/** Preview HTML of the document as it currently reads. */
-export async function previewHtml(userDb: SupabaseClient, userId: string, id: string) {
+/** Print HTML of the document as it currently reads, laid out for the chosen paper. */
+export async function previewHtml(userDb: SupabaseClient, userId: string, id: string, paper: PaperLayout = "stamp-legal") {
   const doc = await getOwnedDocument(userDb, userId, id);
   if (!doc) return null;
   const m = await documentModel(userDb, userId, doc);
-  return m ? renderHtml(m.model, { ...(await renderFonts()).html }) : null;
+  return m ? renderHtml(m.model, { ...(await renderFonts()).html, paper }) : null;
+}
+
+/** Word file of the document as it currently reads, laid out for the chosen paper (made on request). */
+export async function wordFile(userDb: SupabaseClient, userId: string, id: string, paper: PaperLayout = "stamp-legal") {
+  const doc = await getOwnedDocument(userDb, userId, id);
+  if (!doc) return null;
+  const m = await documentModel(userDb, userId, doc);
+  if (!m) return null;
+  return { title: doc.title as string, bytes: await renderDocx(m.model, { ...(await renderFonts()).docx, paper }) };
 }
 
 /**

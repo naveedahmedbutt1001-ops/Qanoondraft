@@ -8,6 +8,7 @@ import type { Lang } from "@/lib/engine";
 import { z } from "zod";
 import { reapplyLawyerWording, requestLawyerReview, restoreOriginalWording, revokeReviewLink } from "@/lib/documents/lawyer-review";
 import { rateLimit } from "@/lib/rate-limit";
+import { cancelUnpaid, startPaidReview } from "@/lib/paid-review";
 
 export async function deleteDocumentAction(form: FormData) {
   const { user } = await getAccount();
@@ -83,5 +84,31 @@ export async function reapplyLawyerAction(form: FormData) {
 export async function revokeReviewAction(form: FormData) {
   const { user } = await getAccount();
   await revokeReviewLink(await supabaseServer(), user.id, String(form.get("link")));
+  revalidatePath(`/my-documents/${String(form.get("id"))}`);
+}
+
+/* ---------------- Paid review by our own lawyers ---------------- */
+
+export type PaidReviewState = { error?: string };
+
+export async function startPaidReviewAction(_: PaidReviewState, form: FormData): Promise<PaidReviewState> {
+  const account = await getAccount();
+  const p = z.object({
+    id: z.string().uuid(),
+    note: z.string().trim().max(1000, "Keep the note under 1,000 characters.").optional(),
+    test: z.string().optional(),
+  }).safeParse(Object.fromEntries(form));
+  if (!p.success) return { error: p.error.issues[0].message };
+  if (!account.user.verified) return { error: "Please verify your email address first." };
+  if (!(await rateLimit(`paid-review:${account.user.id}`, 10, 3600))) return { error: "Too many attempts. Please try again later." };
+  const r = await startPaidReview(await supabaseServer(), { id: account.user.id, isSuperAdmin: account.roles.includes("super_admin") },
+    { documentId: p.data.id, note: p.data.note, test: p.data.test === "1" });
+  if (!r.ok) return { error: r.error };
+  redirect(r.redirectUrl);
+}
+
+export async function cancelPaidReviewAction(form: FormData) {
+  const { user } = await getAccount();
+  await cancelUnpaid(await supabaseServer(), user.id, String(form.get("order")));
   revalidatePath(`/my-documents/${String(form.get("id"))}`);
 }

@@ -52,7 +52,8 @@ export async function requestLawyerReview(userDb: SupabaseClient, user: { id: st
 }
 
 export async function revokeReviewLink(userDb: SupabaseClient, userId: string, linkId: string) {
-  const { data } = await userDb.from("document_review_links").select("id").eq("id", linkId).eq("user_id", userId).maybeSingle();
+  // Reviews by our own lawyers are paid orders: they can't be withdrawn here.
+  const { data } = await userDb.from("document_review_links").select("id").eq("id", linkId).eq("user_id", userId).eq("paid_review", false).maybeSingle();
   if (!data) return false;
   await supabaseAdmin().from("document_review_links").update({ revoked_at: new Date().toISOString() }).eq("id", linkId).is("decided_at", null);
   return true;

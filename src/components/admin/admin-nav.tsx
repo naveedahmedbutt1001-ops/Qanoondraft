@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  Activity, Banknote, Bot, Sparkles, FileText, FileUp, FolderPlus, LayoutDashboard, Megaphone, Scale, ScrollText, Settings, Users,
+  Activity, Banknote, BadgeCheck, Bot, Sparkles, FileText, FileUp, FolderPlus, LayoutDashboard, Megaphone, Scale, ScrollText, Settings, Users,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -22,6 +22,7 @@ const GROUPS: { title: string; items: Item[] }[] = [
   ] },
   { title: "Customers", items: [
     { href: "/admin/users", label: "Users & access", icon: Users, roles: ["super_admin", "support"] },
+    { href: "/admin/paid-reviews", label: "Paid reviews", icon: BadgeCheck, roles: ["super_admin", "legal_reviewer", "support"] },
     { href: "/admin/pricing", label: "Plans & payments", icon: Banknote, roles: ["super_admin", "support"] },
   ] },
   { title: "Website", items: [

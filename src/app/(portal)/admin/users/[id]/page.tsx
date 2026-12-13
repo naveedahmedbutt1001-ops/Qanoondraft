@@ -4,6 +4,8 @@ import { supabaseServer } from "@/lib/supabase/server";
 import { Alert, Badge, Card, CardBody } from "@/components/ui/primitives";
 import { formatDate, formatPkr } from "@/lib/utils";
 import { UserActions } from "@/components/admin/user-actions";
+import { StaffRoles } from "@/components/admin/staff-roles";
+import { setStaffRoleAction } from "../actions";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +29,11 @@ export default async function AdminUserDetail({ params }: { params: Promise<{ id
   const account = await requireAdmin(["super_admin", "support"]);
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
-  const { data, error } = await (await supabaseServer()).rpc("admin_user_detail", { p_user: id });
+  const db = await supabaseServer();
+  const [{ data, error }, { data: staff }] = await Promise.all([
+    db.rpc("admin_user_detail", { p_user: id }),
+    db.rpc("admin_staff_roles", { p_user: id }),
+  ]);
   if (error) {
     const missing = /admin_user_detail/.test(error.message) && /(not find|does not exist|schema cache)/i.test(error.message);
     return (
@@ -81,8 +87,13 @@ export default async function AdminUserDetail({ params }: { params: Promise<{ id
           <ul className="space-y-1 text-sm">{(audit ?? []).map((a, i) => <li key={i} className="flex justify-between"><code className="text-xs">{a.action}</code><span className="text-muted">{formatDate(a.created_at)}</span></li>)}</ul>
         </CardBody></Card>
       </div>
-      <UserActions userId={id} status={profile.status} isSuper={account.roles.includes("super_admin")} self={account.user.id === id}
-        hasComplimentary={!!subs?.some((s) => s.provider === "complimentary" && s.status === "active")} />
+      <div className="space-y-6">
+        <UserActions userId={id} status={profile.status} isSuper={account.roles.includes("super_admin")} self={account.user.id === id}
+          hasComplimentary={!!subs?.some((s) => s.provider === "complimentary" && s.status === "active")} />
+        {account.roles.includes("super_admin") && (
+          <StaffRoles userId={id} roles={(staff ?? []) as { role: "legal_reviewer"; credentials: string | null }[]} action={setStaffRoleAction} />
+        )}
+      </div>
     </div>
   );
 }

@@ -1,14 +1,16 @@
 "use client";
-import { useActionState, useState } from "react";
-import { CheckCircle2, Clock, Eye, FileDown, FileText, Loader2, Mail, Printer, Scale, XCircle } from "lucide-react";
+import { useActionState, useRef, useState } from "react";
+import { BadgeCheck, CheckCircle2, Clock, CreditCard, Eye, FileDown, FileText, Loader2, Mail, PencilLine, Printer, Scale, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Alert, Badge, Card, CardBody, Input, Label } from "@/components/ui/primitives";
 import { cn } from "@/lib/utils";
-import type { ReviewRequestState } from "@/app/(portal)/my-documents/actions";
+import type { PaidReviewState, ReviewRequestState } from "@/app/(portal)/my-documents/actions";
+import type { PaidReviewOrder } from "@/lib/paid-review";
 
 export type ReviewRequest = {
   id: string; lawyer_name: string; lawyer_email: string; lawyer_phone?: string | null; created_at: string; expires_at: string;
   email_sent_at: string | null; email_error: string | null; first_viewed_at: string | null; revoked_at: string | null; decided_at: string | null;
+  paid_review?: boolean;
   review?: { decision: "approved" | "changes_requested"; comments: string | null; created_at: string; enrolment: string | null } | null;
 };
 
@@ -18,14 +20,27 @@ export type ReviewRequest = {
  *  - Send for legal review: email a secure link (and the PDF) to their own lawyer.
  * Legal review is optional and never blocks printing.
  */
-export function ReviewChoice({ documentId, requests, requestAction, revokeAction }: {
+export type PaidReviewProps = {
+  enabled: boolean; price: string; turnaround: string; paymentsOn: boolean; isSuperAdmin: boolean; orders: PaidReviewOrder[];
+  startAction: (s: PaidReviewState, f: FormData) => Promise<PaidReviewState>;
+  cancelAction: (f: FormData) => Promise<void>;
+};
+
+export function ReviewChoice({ documentId, requests: all, requestAction, revokeAction, paid }: {
   documentId: string; requests: ReviewRequest[];
   requestAction: (s: ReviewRequestState, f: FormData) => Promise<ReviewRequestState>;
   revokeAction: (f: FormData) => Promise<void>;
+  paid?: PaidReviewProps;
 }) {
-  const [mode, setMode] = useState<"self" | "lawyer">(requests.length ? "lawyer" : "self");
+  // Reviews by our own lawyers have their own tab; the "my lawyer" list shows the customer's lawyers only.
+  const requests = all.filter((r) => !r.paid_review);
+  const showPaid = !!paid && (paid.enabled || paid.orders.length > 0);
+  const paidActive = paid?.orders.some((o) => ["awaiting_payment", "queued", "in_review", "completed"].includes(o.status));
+  const [mode, setMode] = useState<"self" | "lawyer" | "ours">(showPaid && paidActive ? "ours" : requests.length ? "lawyer" : "self");
   const [state, action, pending] = useActionState<ReviewRequestState, FormData>(requestAction, {});
   const latest = requests[0];
+  const tabs = ([["self", "Review it myself", Eye], ["lawyer", "Send to my lawyer", Scale], ["ours", `Our lawyer · ${paid?.price ?? ""}`, BadgeCheck]] as const)
+    .filter(([m]) => m !== "ours" || showPaid);
 
   return (
     <Card><CardBody className="space-y-4">
@@ -33,16 +48,17 @@ export function ReviewChoice({ documentId, requests, requestAction, revokeAction
       {latest?.review?.decision === "approved" && (
         <Alert tone="success"><CheckCircle2 className="me-1 inline size-4" />Approved by {latest.lawyer_name}{latest.review.enrolment ? ` (${latest.review.enrolment})` : ""}.</Alert>
       )}
-      <div role="tablist" className="grid grid-cols-2 gap-2">
-        {([["self", "Review it myself", Eye], ["lawyer", "Send for legal review", Scale]] as const).map(([m, label, Icon]) => (
+      <div role="tablist" className={cn("grid gap-2", tabs.length === 3 ? "grid-cols-3" : "grid-cols-2")}>
+        {tabs.map(([m, label, Icon]) => (
           <button key={m} role="tab" aria-selected={mode === m} onClick={() => setMode(m)}
-            className={cn("flex flex-col items-center gap-1 rounded-lg border p-3 text-center text-sm", mode === m ? "border-navy-900 bg-navy-50 font-medium" : "border-line hover:border-navy-700")}>
+            className={cn("flex flex-col items-center gap-1 rounded-lg border p-3 text-center", tabs.length === 3 ? "px-1.5 text-xs" : "text-sm",
+              mode === m ? "border-navy-900 bg-navy-50 font-medium" : "border-line hover:border-navy-700")}>
             <Icon className="size-5 text-gold-600" />{label}
           </button>
         ))}
       </div>
 
-      {mode === "self" ? (
+      {mode === "ours" && paid ? <PaidReview documentId={documentId} {...paid} /> : mode === "self" ? (
         <div className="space-y-3 text-sm">
           <p className="text-muted">Read the draft carefully in the preview. When you&apos;re happy with it, print it or download it.</p>
           <div className="grid gap-2">
@@ -50,6 +66,7 @@ export function ReviewChoice({ documentId, requests, requestAction, revokeAction
             <Button asChild variant="outline"><a href={`/api/documents/${documentId}/download?format=pdf`}><FileDown />Download PDF</a></Button>
             <Button asChild variant="outline"><a href={`/api/documents/${documentId}/download?format=docx`}><FileText />Download Word (editable)</a></Button>
           </div>
+          <p className="text-xs text-muted">Laid out for stamp paper (Legal size): page 1 starts below the stamp. You can switch to A4 or plain paper in the print view.</p>
         </div>
       ) : (
         <div className="space-y-4">
@@ -99,5 +116,72 @@ function RequestItem({ r, documentId, revokeAction }: { r: ReviewRequest; docume
         </form>
       )}
     </li>
+  );
+}
+
+const dueLabel = (iso: string | null) => iso
+  ? new Intl.DateTimeFormat("en-PK", { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", timeZone: "Asia/Karachi" }).format(new Date(iso))
+  : "";
+
+/** Review by QanoonDraft's own lawyers: a fixed price per document. */
+function PaidReview({ documentId, enabled, price, turnaround, paymentsOn, isSuperAdmin, orders, startAction, cancelAction }: PaidReviewProps & { documentId: string }) {
+  const [state, run, pending] = useActionState<PaidReviewState, FormData>(startAction, {});
+  const testFlag = useRef<HTMLInputElement>(null);
+  const open = orders.find((o) => o.status === "queued" || o.status === "in_review");
+  const unpaid = orders.find((o) => o.status === "awaiting_payment");
+  const done = orders.find((o) => o.status === "completed");
+  const refunded = !open && !done ? orders.find((o) => o.status === "refunded") : undefined;
+  const canOrder = enabled && !open;
+
+  return (
+    <div className="space-y-4 text-sm">
+      {open && (
+        <div className={cn("rounded-lg border p-3", open.status === "in_review" ? "border-gold-500 bg-gold-100" : "border-emerald-200 bg-emerald-50")}>
+          <p className="flex items-center gap-1.5 font-medium text-navy-900">
+            {open.status === "in_review" ? <><PencilLine className="size-4" />Our lawyer is reviewing your document</> : <><CheckCircle2 className="size-4 text-emerald-700" />Paid: your document is in the queue</>}
+          </p>
+          <p className="mt-1 text-muted">You&apos;ll get a reply by <b className="text-ink">{dueLabel(open.due_at)}</b>. We&apos;ll notify you here and by email.</p>
+          {open.status === "in_review" && <a href="#lawyer-review" className="mt-1 inline-block text-xs text-navy-800 underline">See the changes so far</a>}
+        </div>
+      )}
+      {done && !open && (
+        <Alert tone="success"><BadgeCheck className="me-1 inline size-4" />Reviewed by our lawyer{done.completed_at ? ` on ${new Date(done.completed_at).toLocaleDateString("en-PK", { dateStyle: "medium" })}` : ""}. <a href="#lawyer-review" className="underline">See their changes and comments</a>.</Alert>
+      )}
+      {refunded && <Alert tone="info">Your earlier paid review was cancelled and refunded{refunded.status_reason ? `: ${refunded.status_reason}` : "."}</Alert>}
+
+      {canOrder && (
+        <form action={run} className="space-y-3">
+          <input type="hidden" name="id" value={documentId} />
+          <input type="hidden" name="test" ref={testFlag} defaultValue="" />
+          <div>
+            <p className="font-medium text-navy-900">{done ? "Want another review?" : "Have one of our lawyers check this document"}</p>
+            <ul className="mt-2 space-y-1.5 text-muted">
+              <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-gold-600" />A qualified Pakistani lawyer reads your draft</li>
+              <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-gold-600" />They correct the wording directly and add comments</li>
+              <li className="flex gap-2"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-gold-600" />Approved, or a revised version, within <b className="text-ink">{turnaround}</b></li>
+            </ul>
+          </div>
+          <div><Label htmlFor="pr-note">Anything to focus on? (optional)</Label>
+            <textarea id="pr-note" name="note" rows={3} maxLength={1000} defaultValue={unpaid?.note ?? ""} className="w-full rounded-lg border border-line p-3 text-sm"
+              placeholder="e.g. Please check the property description and that the powers are wide enough." /></div>
+          {state.error && <Alert tone="error">{state.error}</Alert>}
+          {unpaid && paymentsOn && <p className="text-xs text-amber-800">Your earlier payment wasn&apos;t completed. You can try again.</p>}
+          {paymentsOn ? (
+            <Button type="submit" className="w-full" disabled={pending} onClick={() => { if (testFlag.current) testFlag.current.value = ""; }}>{pending ? <Loader2 className="animate-spin" /> : <CreditCard />}Pay {price} and send for review</Button>
+          ) : (
+            <Button type="button" className="w-full" disabled>Coming soon: online payment</Button>
+          )}
+          {!paymentsOn && isSuperAdmin && (
+            <Button type="submit" variant="outline" className="w-full" disabled={pending} onClick={() => { if (testFlag.current) testFlag.current.value = "1"; }}>Send as a test order (admin, no payment)</Button>
+          )}
+          <p className="text-xs text-muted">{price} per document, paid securely through Safepay. Our lawyer reviews the wording of this draft; it isn&apos;t advice on your wider matter.</p>
+        </form>
+      )}
+      {unpaid && paymentsOn && (
+        <form action={cancelAction}><input type="hidden" name="id" value={documentId} /><input type="hidden" name="order" value={unpaid.id} />
+          <button className="text-xs text-muted hover:underline">Cancel unpaid request</button></form>
+      )}
+      {!enabled && !open && <p className="text-muted">Reviews by our lawyers aren&apos;t available right now.</p>}
+    </div>
   );
 }

@@ -23,9 +23,19 @@ import type { CheckoutRequest, CheckoutSession, NormalizedEvent, NormalizedEvent
  */
 
 const HOSTS = {
-  sandbox: { api: "https://sandbox.api.getsafepay.com", checkout: "https://sandbox.api.getsafepay.com" },
-  production: { api: "https://api.getsafepay.com", checkout: "https://getsafepay.com" },
+  sandbox: { api: "https://sandbox.api.getsafepay.com", checkout: "https://sandbox.api.getsafepay.com", embedded: "https://sandbox.api.getsafepay.com/embedded/" },
+  production: { api: "https://api.getsafepay.com", checkout: "https://getsafepay.com", embedded: "https://getsafepay.com/embedded/" },
 } as const;
+
+/**
+ * One-off payments (paid lawyer review), per Safepay's express checkout and @sfpy/node-core:
+ *   1. POST {api}/order/payments/v3/  (X-SFPY-MERCHANT-SECRET) with merchant_api_key (public key),
+ *      intent, mode "payment", currency, amount in paisa, metadata {source, order_id}
+ *      -> data.tracker.token (track_...)
+ *   2. redirect to {embedded}?environment&tbt&tracker&source=hosted&order_id&redirect_url&cancel_url
+ *   3. webhook "payment.succeeded" carries data.tracker, amount, currency, metadata.order_id;
+ *      GET {api}/reporter/api/v1/payments/{tracker} shows state TRACKER_ENDED once paid.
+ */
 
 const EVENT_MAP: Record<string, NormalizedEventType> = {
   "subscription.created": "subscription.created",
@@ -49,8 +59,12 @@ export interface SafepayConfig {
   secretKey: string;
   webhookSecret: string;
   planId: string;
+  /** Public API key (merchant_api_key), needed for one-off payments. */
+  publicKey?: string;
   fetchImpl?: typeof fetch;
 }
+
+export interface OrderCheckoutRequest { orderId: string; amountMinor: number; returnUrl: string; cancelUrl: string }
 
 export class SafepayProvider implements PaymentProvider {
   readonly id = "safepay";
@@ -90,6 +104,48 @@ export class SafepayProvider implements PaymentProvider {
     return { redirectUrl: url.toString() };
   }
 
+  get supportsOrders() { return !!this.cfg.publicKey; }
+
+  /** Start a one-off payment. Returns the checkout address and the tracker to store with the order. */
+  async createOrderCheckout(req: OrderCheckoutRequest): Promise<{ redirectUrl: string; tracker: string }> {
+    if (!this.cfg.publicKey) throw new Error("SAFEPAY_PUBLIC_KEY is not set");
+    const res = await this.fetch(`${this.hosts.api}/order/payments/v3/`, {
+      method: "POST",
+      headers: { "X-SFPY-MERCHANT-SECRET": this.cfg.secretKey, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        merchant_api_key: this.cfg.publicKey, intent: "CYBERSOURCE", mode: "payment", currency: "PKR",
+        amount: req.amountMinor, metadata: { source: "hosted", order_id: req.orderId },
+      }),
+    });
+    if (!res.ok) throw new Error(`Safepay payment session failed: ${res.status}`);
+    const body = (await res.json()) as { data?: { tracker?: { token?: string } } };
+    const tracker = body.data?.tracker?.token;
+    if (!tracker) throw new Error("Safepay tracker missing in response");
+    const url = new URL(this.hosts.embedded);
+    for (const [k, v] of Object.entries({
+      environment: this.cfg.env, tbt: await this.authToken(), tracker, source: "hosted",
+      order_id: req.orderId, redirect_url: req.returnUrl, cancel_url: req.cancelUrl,
+    })) url.searchParams.set(k, v);
+    return { redirectUrl: url.toString(), tracker };
+  }
+
+  /** Ask Safepay whether a one-off payment session has been paid (true / false / null when unknown). */
+  async trackerPaid(tracker: string): Promise<boolean | null> {
+    try {
+      const res = await this.fetch(`${this.hosts.api}/reporter/api/v1/payments/${encodeURIComponent(tracker)}`, {
+        headers: { "X-SFPY-MERCHANT-SECRET": this.cfg.secretKey },
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as { data?: Record<string, unknown> };
+      const d = body.data ?? {};
+      const t = (d.tracker && typeof d.tracker === "object" ? d.tracker : d) as { state?: string; token?: string };
+      if (t.token && t.token !== tracker) return false;
+      return typeof t.state === "string" ? t.state === "TRACKER_ENDED" : null;
+    } catch {
+      return null;
+    }
+  }
+
   verifySignature(rawBody: string, signature: string | null): boolean {
     if (!signature || !this.cfg.webhookSecret) return false;
     const expected = createHmac("sha512", this.cfg.webhookSecret).update(rawBody, "utf8").digest("hex");
@@ -110,15 +166,19 @@ export class SafepayProvider implements PaymentProvider {
     const d = payload.data ?? {};
     const str = (k: string) => (typeof d[k] === "string" ? (d[k] as string) : undefined);
     const amount = d.amount !== undefined ? Number(d.amount) : undefined;   // VERIFY: lowest unit (paisa)
+    const meta = (d.metadata && typeof d.metadata === "object" ? d.metadata : {}) as Record<string, unknown>;
+    // A one-off payment (not a subscription charge): "payment.succeeded" with our order id in metadata.
+    const order = type === "payment.succeeded" && typeof d.tracker === "string";
 
     return {
       provider: this.id,
       // Event token if present, else a stable hash of the body (idempotency key).
       eventId: headers.get("x-sfpy-event-id") ?? payload.event?.id ?? payload.id ?? payload.token
         ?? createHash("sha256").update(rawBody).digest("hex"),
-      type: EVENT_MAP[type] ?? "ignored",
+      type: order ? "order.paid" : EVENT_MAP[type] ?? "ignored",
       rawType: type,
-      reference: str("reference"),
+      reference: order ? (typeof meta.order_id === "string" ? meta.order_id : undefined) : str("reference"),
+      orderTracker: order ? str("tracker") : undefined,
       providerSubscriptionId: str("subscription_id") ?? str("sub_id")
         ?? (type.startsWith("subscription.") && type !== "subscription.payment.succeeded" ? str("id") : undefined),
       // Every documented subscription payload carries plan_id: billing rejects payments for any other plan.

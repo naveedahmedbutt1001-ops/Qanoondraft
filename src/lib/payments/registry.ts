@@ -20,6 +20,7 @@ export function paymentProviders(): Map<string, PaymentProvider> {
   if (e.SAFEPAY_SECRET_KEY) {
     providers.set("safepay", new SafepayProvider({
       env: e.SAFEPAY_ENV, secretKey: e.SAFEPAY_SECRET_KEY, webhookSecret: e.SAFEPAY_WEBHOOK_SECRET, planId: e.SAFEPAY_PLAN_ID,
+      publicKey: e.SAFEPAY_PUBLIC_KEY,
     }));
   }
   if (e.NODE_ENV !== "production") {

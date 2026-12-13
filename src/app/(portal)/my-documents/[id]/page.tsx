@@ -12,8 +12,9 @@ import { formalityWarnings } from "@/lib/engine";
 import { Button } from "@/components/ui/button";
 import { Alert, Badge, Card, CardBody } from "@/components/ui/primitives";
 import { ConfirmSubmit } from "@/components/ui/confirm-submit";
-import { formatDate } from "@/lib/utils";
-import { deleteDocumentAction, duplicateDocumentAction, otherLanguageAction, reapplyLawyerAction, requestReviewAction, restoreOriginalAction, revokeReviewAction } from "../actions";
+import { formatDate, formatPkr } from "@/lib/utils";
+import { cancelPaidReviewAction, deleteDocumentAction, duplicateDocumentAction, otherLanguageAction, reapplyLawyerAction, requestReviewAction, restoreOriginalAction, revokeReviewAction, startPaidReviewAction } from "../actions";
+import { confirmOnReturn, getPaidReviewSettings, orderPayments, ordersForDocument } from "@/lib/paid-review";
 import { ReviewChoice, type ReviewRequest } from "@/components/review/review-choice";
 
 export const metadata = { title: "Document" };
@@ -25,20 +26,24 @@ const ERRORS: Record<string, string> = {
 };
 
 export default async function DocumentPage({ params, searchParams }: {
-  params: Promise<{ id: string }>; searchParams: Promise<{ created?: string; error?: string }>;
+  params: Promise<{ id: string }>; searchParams: Promise<{ created?: string; error?: string; paid_review?: string; paid_review_cancelled?: string }>;
 }) {
   const [{ id }, sp] = await Promise.all([params, searchParams]);
   const account = await getAccount();
   const db = await supabaseServer();
   const doc = await getOwnedDocument(db, account.user.id, id);
   if (!doc) notFound();
-  const [m, tpl, { data: links }, fonts] = await Promise.all([
+  // Back from Safepay: confirm the payment with Safepay before the page loads the order.
+  const paidReturn = sp.paid_review ? await confirmOnReturn(account.user.id, sp.paid_review) : null;
+  const [m, tpl, { data: links }, fonts, paidSettings, orders] = await Promise.all([
     documentModel(db, account.user.id, doc),
     doc.template_version_id ? loadDefinition(db, doc.template_version_id) : Promise.resolve(null),
     db.from("document_review_links")
-      .select("id,lawyer_name,lawyer_email,lawyer_phone,created_at,expires_at,email_sent_at,email_error,first_viewed_at,revoked_at,decided_at,work,work_saved_at,document_lawyer_reviews(id,decision,comments,created_at,enrolment,edits,annotations,applied_revision)")
+      .select("id,lawyer_name,lawyer_email,lawyer_phone,paid_review,created_at,expires_at,email_sent_at,email_error,first_viewed_at,revoked_at,decided_at,work,work_saved_at,document_lawyer_reviews(id,decision,comments,created_at,enrolment,edits,annotations,applied_revision)")
       .eq("document_id", id).eq("user_id", account.user.id).order("created_at", { ascending: false }),
     renderFonts(),
+    getPaidReviewSettings(db),
+    ordersForDocument(db, id),
   ]);
   const html = m ? renderHtml(m.model, { ...fonts.html }) : null;
   const requests: ReviewRequest[] = (links ?? []).map((l) => {
@@ -59,6 +64,9 @@ export default async function DocumentPage({ params, searchParams }: {
 
       {sp.created && <Alert tone="success">Your document is ready{Number(sp.created) > 1 ? ` — ${sp.created} language versions were created; find the other in My Documents` : ""}. Review it carefully before signing.</Alert>}
       {sp.error && <Alert tone="error">{ERRORS[sp.error] ?? "Something went wrong."}</Alert>}
+      {paidReturn === "paid" && <Alert tone="success">Payment received. Our lawyer will review your document within {paidSettings.turnaroundText}. We&apos;ll notify you when it&apos;s done.</Alert>}
+      {paidReturn === "pending" && <Alert tone="info">We&apos;re waiting for Safepay to confirm your payment. This usually takes a minute; refresh this page shortly. If you were charged, your review is safe.</Alert>}
+      {sp.paid_review_cancelled && <Alert tone="info">Payment cancelled. Your document hasn&apos;t been sent for review.</Alert>}
 
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
@@ -91,7 +99,10 @@ export default async function DocumentPage({ params, searchParams }: {
             : <CardBody className="text-sm text-muted">Preview unavailable.</CardBody>}
         </Card>
         <aside className="space-y-4">
-          <ReviewChoice documentId={doc.id} requests={requests} requestAction={requestReviewAction} revokeAction={revokeReviewAction} />
+          <ReviewChoice documentId={doc.id} requests={requests} requestAction={requestReviewAction} revokeAction={revokeReviewAction}
+            paid={{ enabled: paidSettings.enabled, price: formatPkr(paidSettings.priceMinor), turnaround: paidSettings.turnaroundText,
+              paymentsOn: !!orderPayments(), isSuperAdmin: account.roles.includes("super_admin"), orders,
+              startAction: startPaidReviewAction, cancelAction: cancelPaidReviewAction }} />
           {tpl && formalityWarnings(tpl, "en").length > 0 && (
             <Alert tone="warning"><p className="mb-1 font-semibold">Before you sign</p>
               <ul className="list-disc space-y-1 ps-4">{formalityWarnings(tpl, "en").map((w) => <li key={w}>{w}</li>)}</ul></Alert>

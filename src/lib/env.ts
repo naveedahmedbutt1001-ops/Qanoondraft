@@ -18,6 +18,8 @@ const schema = z.object({
   SAFEPAY_SECRET_KEY: z.string().optional().default(""),
   SAFEPAY_WEBHOOK_SECRET: z.string().optional().default(""),
   SAFEPAY_PLAN_ID: z.string().optional().default(""),
+  // Public key (merchant_api_key): needed for one-off payments such as the paid lawyer review.
+  SAFEPAY_PUBLIC_KEY: z.string().optional().default(""),
   WHOP_ENV: z.enum(["sandbox", "production"]).default("production"),
   WHOP_API_KEY: z.string().optional().default(""),
   WHOP_WEBHOOK_SECRET: z.string().optional().default(""),

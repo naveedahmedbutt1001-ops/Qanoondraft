@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { paymentProviders } from "@/lib/payments/registry";
 import { applyVerifiedEvent } from "@/lib/payments/service";
+import { applyOrderPayment } from "@/lib/paid-review";
 import { logger } from "@/lib/logger";
 
 export const runtime = "nodejs";
@@ -33,7 +34,8 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ provider: 
   }
 
   try {
-    const result = await applyVerifiedEvent(event);
+    // One-off payments (paid lawyer review) are orders, not subscriptions.
+    const result = event.type === "order.paid" ? await applyOrderPayment(event) : await applyVerifiedEvent(event);
     return NextResponse.json({ received: true, result });
   } catch (e) {
     // 500 so the provider retries later; idempotency makes retries safe.
