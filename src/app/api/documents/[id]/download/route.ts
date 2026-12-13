@@ -1,3 +1,4 @@
+import { siteUrl } from "@/lib/site-url";
 import { NextResponse, type NextRequest } from "next/server";
 import { supabaseServer } from "@/lib/supabase/server";
 import { downloadFile, previewHtml } from "@/lib/documents/service";
@@ -34,7 +35,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   const file = await downloadFile(db, user.id, id, format);
   // No stored PDF (PDF service was unavailable when it was made): offer the print view,
   // where the browser's "Save as PDF" produces the same layout. Ownership is checked there.
-  if (!file && format === "pdf") return NextResponse.redirect(new URL(`/api/documents/${id}/download?format=print`, req.url), 303);
+  if (!file && format === "pdf") return NextResponse.redirect(siteUrl(`/api/documents/${id}/download?format=print`, req), 303);
   if (!file) return NextResponse.json({ error: "not found" }, { status: 404 });
   const safe = file.title.replace(/[^\p{L}\p{N} ._-]+/gu, "").trim().slice(0, 100) || "document";
   return new NextResponse(Buffer.from(file.bytes), {

@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { supabaseServer } from "@/lib/supabase/server";
+import { siteUrl } from "@/lib/site-url";
 
 /** Email verification / password reset links land here (PKCE code exchange). */
 export async function GET(req: NextRequest) {
@@ -11,7 +12,7 @@ export async function GET(req: NextRequest) {
   if (code) {
     const supabase = await supabaseServer();
     const { error } = await supabase.auth.exchangeCodeForSession(code);
-    if (!error) return NextResponse.redirect(new URL(next, url.origin));
+    if (!error) return NextResponse.redirect(siteUrl(next, req));
   }
-  return NextResponse.redirect(new URL("/login?error=link_expired", url.origin));
+  return NextResponse.redirect(siteUrl("/login?error=link_expired", req));
 }

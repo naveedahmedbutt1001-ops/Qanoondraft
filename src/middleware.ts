@@ -1,4 +1,5 @@
 import { createServerClient } from "@supabase/ssr";
+import { siteUrl } from "@/lib/site-url";
 import { NextResponse, type NextRequest } from "next/server";
 
 const PROTECTED = ["/dashboard", "/my-documents", "/create", "/notifications", "/drafts", "/subscription", "/payments", "/profile", "/help", "/admin"];
@@ -29,10 +30,7 @@ export async function middleware(req: NextRequest) {
 
   const path = req.nextUrl.pathname;
   if (!user && PROTECTED.some((p) => path === p || path.startsWith(`${p}/`))) {
-    const url = req.nextUrl.clone();
-    url.pathname = "/login";
-    url.searchParams.set("next", path);
-    return NextResponse.redirect(url);
+    return NextResponse.redirect(siteUrl(`/login?next=${encodeURIComponent(path)}`, req));
   }
   return res;
 }
