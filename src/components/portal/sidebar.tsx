@@ -32,7 +32,7 @@ export function Sidebar({ name, isAdmin, unread = 0 }: { name: string; isAdmin: 
           <Link key={href} href={href} onClick={() => setOpen(false)} aria-current={active ? "page" : undefined}
             className={cn("flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors",
               active ? "bg-white/10 text-white" : "text-navy-100/75 hover:bg-white/5 hover:text-white")}>
-            <Icon className={cn("size-4", active && "text-gold-500")} />{label}
+            <Icon className={cn("size-4", active && "text-gold-300")} />{label}
             {href === "/notifications" && unread > 0 && (
               <span className="ms-auto rounded-full bg-gold-500 px-2 text-xs font-semibold text-navy-950" aria-label={`${unread} unread`}>{unread}</span>
             )}
@@ -40,7 +40,7 @@ export function Sidebar({ name, isAdmin, unread = 0 }: { name: string; isAdmin: 
         );
       })}
       {isAdmin && (
-        <Link href="/admin" className="mt-4 flex items-center gap-3 rounded-lg border border-gold-500/30 px-3 py-2 text-sm text-gold-500 hover:bg-white/5">
+        <Link href="/admin" className="mt-4 flex items-center gap-3 rounded-lg border border-gold-300/40 px-3 py-2 text-sm text-gold-300 hover:bg-white/5">
           <Shield className="size-4" />Admin portal
         </Link>
       )}

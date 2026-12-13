@@ -100,3 +100,21 @@ export function priceLabel(plan: { price_minor: number; currency?: string }): st
   const major = plan.price_minor / 100;
   return `${plan.currency ?? "PKR"} ${major.toLocaleString("en-PK", { maximumFractionDigits: major % 1 ? 2 : 0 })}`;
 }
+
+/** Public prices of the "our lawyer" package (for the home page). */
+export interface PublicPaidReview { enabled: boolean; reviewMinor: number; attestMinor: number; deliveryMinor: number; turnaroundText: string; deliveryText: string; stampIncludedMinor: number }
+export const getPublicPaidReview = cache(async (): Promise<PublicPaidReview | null> => {
+  try {
+    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false, autoRefreshToken: false } });
+    const { data } = await db.rpc("paid_review_settings");
+    const v = (data ?? {}) as Record<string, unknown>;
+    const n = (k: string, d: number) => (typeof v[k] === "number" ? (v[k] as number) : d);
+    const attest = [v.notary_enabled ? n("notary_minor", 0) : null, v.gazetted_enabled ? n("gazetted_minor", 0) : null].filter((x): x is number => x !== null);
+    return {
+      enabled: v.enabled === true, reviewMinor: n("review_minor", 50000), attestMinor: attest.length ? Math.min(...attest) : 0,
+      deliveryMinor: v.delivery_enabled ? n("delivery_minor", 0) : 0, stampIncludedMinor: n("stamp_included_minor", 30000),
+      turnaroundText: typeof v.turnaround_text === "string" ? v.turnaround_text : "24–48 hours",
+      deliveryText: typeof v.delivery_text === "string" ? v.delivery_text : "3–5 working days",
+    };
+  } catch { return null; }
+});

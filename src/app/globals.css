@@ -1,23 +1,31 @@
 @import "tailwindcss";
 
-/* Brand tokens (navy #142B45, gold #C6A15B, off-white #F8F9FB, charcoal #252A32) */
+/*
+ * Brand tokens (2026 redesign, "modern legal-tech").
+ *   navy-*  = brand primary: deep "qanoon green" (the token names predate the redesign)
+ *   gold-*  = accent: violet "stamp ink", the colour of rubber stamps on Pakistani papers;
+ *             used sparingly for attestation, stamps and highlights.
+ */
 @theme {
-  --color-navy-950: #0c1a2b;
-  --color-navy-900: #142b45;
-  --color-navy-800: #1d3a5c;
-  --color-navy-700: #2a4d75;
-  --color-navy-100: #e3e9f1;
-  --color-navy-50: #f1f4f8;
-  --color-gold-600: #a8843f;
-  --color-gold-500: #c6a15b;
-  --color-gold-100: #f5ecda;
-  --color-paper: #f8f9fb;
-  --color-ink: #252a32;
-  --color-muted: #5b6472;
-  --color-line: #e3e6eb;
+  --color-navy-950: #072019;
+  --color-navy-900: #0d3a2f;
+  --color-navy-800: #134c3e;
+  --color-navy-700: #1c6551;
+  --color-navy-100: #d9e9e2;
+  --color-navy-50: #edf5f1;
+  --color-gold-600: #4b3cc0;
+  --color-gold-500: #6656dd;
+  --color-gold-300: #b8aff8;
+  --color-gold-100: #ebe8fd;
+  --color-paper: #f5f7f5;
+  --color-ink: #15211c;
+  --color-muted: #55635d;
+  --color-line: #dbe3df;
+  --color-stamp: #f2ecd6;   /* stamp-paper cream, only in document previews */
 
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-serif: "Noto Serif", Georgia, "Times New Roman", serif;
+  --font-sans: var(--font-brand), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: var(--font-brand), ui-sans-serif, system-ui, sans-serif;   /* headings use the brand face */
+  --font-doc: "Noto Serif", Georgia, "Times New Roman", serif;                /* documents only */
   --font-urdu: "Noto Nastaliq Urdu", "Jameel Noori Nastaleeq", serif;
 
   --radius-card: 0.875rem;
@@ -35,5 +43,7 @@
   body { font-family: var(--font-sans); }
   [lang="ur"], .font-urdu { font-family: var(--font-urdu); line-height: 2.1; }
   :focus-visible { outline: 2px solid var(--color-gold-500); outline-offset: 2px; }
+  h1, h2, h3 { letter-spacing: -0.015em; text-wrap: balance; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
   ::selection { background: var(--color-gold-100); }
 }
