@@ -219,4 +219,7 @@ $$;
 -- Permissions for the replaced/new functions.
 revoke execute on function public.admin_save_plan(uuid, text, text, int, text, uuid[], jsonb, boolean, jsonb, int, int, int) from public, anon;
 grant execute on function public.admin_save_plan(uuid, text, text, int, text, uuid[], jsonb, boolean, jsonb, int, int, int) to authenticated;
+revoke execute on function public.admin_list_plans() from public, anon;
+grant execute on function public.admin_list_plans() to authenticated;
+grant execute on function public.public_site_settings() to anon, authenticated;
 revoke execute on function public.check_subscription_choice() from public, anon, authenticated;
