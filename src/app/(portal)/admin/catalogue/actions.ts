@@ -57,13 +57,16 @@ const documentSchema = z.object({
   description_en: optional(600), description_ur: optional(600), icon: z.string().trim().max(40).default("file-text"),
   sort_order: z.coerce.number().int().min(0).max(999).default(0),
   unpublished: z.string().optional().transform((v) => v === "on"),
+  stamp_paper: z.string().trim().optional().transform((v) => (v ? Math.round(Number(v) * 100) : null))
+    .refine((v) => v === null || (Number.isFinite(v) && v >= 0 && v <= 100000000), "Stamp paper value must be a number of rupees."),
 });
 
 export async function saveDocumentAction(_: CatState, form: FormData): Promise<CatState> {
   await requireAdmin([...ROLES]);
   const p = documentSchema.safeParse(withSlug(form));
   if (!p.success) return { error: p.error.issues[0].message };
-  const { id, unpublished, ...row } = p.data;
+  const { id, unpublished, stamp_paper, ...fields } = p.data;
+  const row = { ...fields, stamp_paper_minor: stamp_paper };
   const db = await supabaseServer();
   if (id) {
     const { error } = await db.from("legal_documents").update({

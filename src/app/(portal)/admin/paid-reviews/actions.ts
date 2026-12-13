@@ -14,6 +14,7 @@ export async function savePaidReviewSettingsAction(_: SettingsState, form: FormD
   const p = z.object({
     enabled: z.string().optional(),
     review: price("Lawyer review", 1), notary: price("Notary attestation"), gazetted: price("Gazetted officer attestation"), delivery: price("Delivery"),
+    stamp: price("Included stamp paper"),
     notaryOn: z.string().optional(), gazettedOn: z.string().optional(), deliveryOn: z.string().optional(),
     hours: z.coerce.number().int().min(1, "Due time must be at least 1 hour.").max(720, "Due time can be at most 30 days."),
     text: z.string().trim().min(1, "Describe the review time, e.g. 24–48 hours.").max(40),
@@ -28,6 +29,7 @@ export async function savePaidReviewSettingsAction(_: SettingsState, form: FormD
     notary_enabled: on(d.notaryOn), notary_minor: Math.round(d.notary * 100),
     gazetted_enabled: on(d.gazettedOn), gazetted_minor: Math.round(d.gazetted * 100),
     delivery_enabled: on(d.deliveryOn), delivery_minor: Math.round(d.delivery * 100),
+    stamp_included_minor: Math.round(d.stamp * 100),
     turnaround_hours: d.hours, turnaround_text: d.text, delivery_text: d.dtext,
   } });
   if (error) return { error: "Could not save the settings." };

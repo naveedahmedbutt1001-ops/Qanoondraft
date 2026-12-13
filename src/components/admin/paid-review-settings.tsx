@@ -16,10 +16,11 @@ export function PaidReviewSettingsForm({ action, settings }: {
   const [v, setV] = useState({
     review: settings.reviewMinor / 100, notary: settings.notary.minor / 100, gazetted: settings.gazetted.minor / 100, delivery: settings.delivery.minor / 100,
     notaryOn: settings.notary.enabled, gazettedOn: settings.gazetted.enabled, deliveryOn: settings.delivery.enabled,
+    stamp: settings.stampIncludedMinor / 100,
   });
   const attestOn = v.notaryOn || v.gazettedOn;
   // A plain function (not a component) so the inputs keep focus while typing.
-  const row = (id: string, label: string, k: "review" | "notary" | "gazetted" | "delivery", on?: "notaryOn" | "gazettedOn" | "deliveryOn") => (
+  const row = (id: string, label: string, k: "review" | "notary" | "gazetted" | "delivery" | "stamp", on?: "notaryOn" | "gazettedOn" | "deliveryOn") => (
     <div key={id} className="grid grid-cols-[1fr_9rem] items-center gap-3 rounded-lg border border-line px-3 py-2">
       <label className="flex items-center gap-2 text-sm font-medium">
         {on ? <input type="checkbox" name={on} checked={v[on]} onChange={(e) => setV({ ...v, [on]: e.target.checked })} className="size-4 accent-navy-900" />
@@ -41,6 +42,8 @@ export function PaidReviewSettingsForm({ action, settings }: {
         {row("pr-notary", "Notary public attestation", "notary", "notaryOn")}
         {row("pr-gazetted", "Gazetted officer attestation", "gazetted", "gazettedOn")}
         {row("pr-delivery", "Hard copy by post (Pakistan)", "delivery", "deliveryOn")}
+        {row("pr-stamp", "Stamp paper included up to", "stamp")}
+        <p className="text-xs text-muted">Documents needing a higher-value stamp paper (set per document in Categories &amp; documents) add the difference to the price.</p>
       </div>
       {attestOn && !v.deliveryOn && <Alert tone="warning">Attested documents are posted to the customer, so keep postal delivery switched on.</Alert>}
       <p className="text-sm text-muted">Full package (review + notary + post): <b className="text-ink">{pkr((v.review + (v.notaryOn ? v.notary : v.gazetted) + v.delivery) * 100)}</b> · review only: {pkr(v.review * 100)}</p>

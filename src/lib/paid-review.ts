@@ -21,6 +21,8 @@ export type Attestation = "none" | "notary" | "gazetted";
 export type PaidReviewSettings = {
   enabled: boolean; reviewMinor: number;
   notary: { enabled: boolean; minor: number }; gazetted: { enabled: boolean; minor: number }; delivery: { enabled: boolean; minor: number };
+  /** Stamp paper included in the price (default PKR 300); a higher value is charged on top. */
+  stampIncludedMinor: number;
   turnaroundHours: number; turnaroundText: string; deliveryText: string;
 };
 export type PaidReviewOrder = {
@@ -32,19 +34,26 @@ export type PaidReviewOrder = {
   courier: string | null; tracking_number: string | null;
 };
 export type Delivery = { name: string; phone: string; address: string; city: string; postcode?: string };
+/** One person named in the document, with their uploaded ID (storage paths from the upload route). */
+export type IdDoc = { name: string; type: "cnic" | "nicop" | "passport"; front: string; back?: string };
+export const ID_TYPES = { cnic: "CNIC", nicop: "NICOP", passport: "Passport" } as const;
 
 export const ORDER_COLUMNS = "id,status,price_minor,provider,note,paid_at,due_at,completed_at,created_at,status_reason,review_link_id,attestation,posted,delivery_city,reviewed_at,attested_at,dispatched_at,delivered_at,courier,tracking_number";
 /** Steps still open (one per document at a time). */
 export const OPEN_STATUSES = ["awaiting_payment", "queued", "in_review", "reviewed", "attested", "dispatched"] as const;
 
 /** Total for a choice, or why it can't be bought. Prices come from the admin settings. */
-export function quote(s: PaidReviewSettings, attestation: Attestation, posted: boolean)
-  : { ok: true; totalMinor: number; breakdown: { review: number; attestation: number; delivery: number } } | { ok: false; error: string } {
+export function quote(s: PaidReviewSettings, attestation: Attestation, posted: boolean, stampValueMinor = 0)
+  : { ok: true; totalMinor: number; breakdown: { review: number; attestation: number; delivery: number; stamp: number } } | { ok: false; error: string } {
   if (attestation !== "none" && !posted) return { ok: false, error: "Attested documents are posted to you, so add delivery." };
   if (attestation !== "none" && !s[attestation].enabled) return { ok: false, error: "That attestation option isn't available right now." };
   if (posted && !s.delivery.enabled) return { ok: false, error: "Postal delivery isn't available right now." };
-  const b = { review: s.reviewMinor, attestation: attestation === "none" ? 0 : s[attestation].minor, delivery: posted ? s.delivery.minor : 0 };
-  return { ok: true, totalMinor: b.review + b.attestation + b.delivery, breakdown: b };
+  const b = {
+    review: s.reviewMinor, attestation: attestation === "none" ? 0 : s[attestation].minor, delivery: posted ? s.delivery.minor : 0,
+    // Printed on stamp paper only when posted; value above the included amount is extra.
+    stamp: posted ? Math.max(0, stampValueMinor - s.stampIncludedMinor) : 0,
+  };
+  return { ok: true, totalMinor: b.review + b.attestation + b.delivery + b.stamp, breakdown: b };
 }
 const hash = (token: string) => createHash("sha256").update(token).digest("hex");
 
@@ -58,6 +67,7 @@ export async function getPaidReviewSettings(db: SupabaseClient): Promise<PaidRev
     notary: { enabled: v.notary_enabled === true, minor: n("notary_minor", 50000) },
     gazetted: { enabled: v.gazetted_enabled === true, minor: n("gazetted_minor", 50000) },
     delivery: { enabled: v.delivery_enabled === true, minor: n("delivery_minor", 50000) },
+    stampIncludedMinor: n("stamp_included_minor", 30000),
     turnaroundHours: n("turnaround_hours", 48),
     turnaroundText: typeof v.turnaround_text === "string" ? v.turnaround_text : "24–48 hours",
     deliveryText: typeof v.delivery_text === "string" ? v.delivery_text : "3–5 working days",
@@ -83,20 +93,37 @@ type Result = { ok: true; redirectUrl: string } | { ok: false; error: string };
  * `test` lets a super admin queue an order without payment while online payments are off.
  */
 export async function startPaidReview(userDb: SupabaseClient, user: { id: string; isSuperAdmin: boolean }, input: {
-  documentId: string; note?: string; test?: boolean; attestation: Attestation; posted: boolean; delivery?: Delivery;
+  documentId: string; note?: string; test?: boolean; attestation: Attestation; posted: boolean; delivery?: Delivery; ids?: IdDoc[];
 }): Promise<Result> {
   const doc = await getOwnedDocument(userDb, user.id, input.documentId);
   if (!doc) return { ok: false, error: "Document not found." };
   const settings = await getPaidReviewSettings(userDb);
   if (!settings.enabled) return { ok: false, error: "Reviews by our lawyers aren't available right now." };
-  const q = quote(settings, input.attestation, input.posted);
+  const stampValue = Number((doc.legal_documents as unknown as { stamp_paper_minor?: number | null } | null)?.stamp_paper_minor ?? 0);
+  const q = quote(settings, input.attestation, input.posted, stampValue);
   if (!q.ok) return q;
   if (input.posted && !input.delivery) return { ok: false, error: "Enter the delivery address." };
+  // Stamp paper and attestation need the ID of everyone named in the document.
+  const ids = input.ids ?? [];
+  if (input.posted && !ids.length) return { ok: false, error: "Upload the ID card of every person named in the document." };
+  const mine = (path?: string) => !!path && new RegExp(`^ids/${user.id}/[0-9a-f-]{36}\\.(jpg|png|pdf)$`).test(path);
+  for (const p of ids) {
+    if (!mine(p.front) || (p.type !== "passport" && !mine(p.back))) return { ok: false, error: `Upload both sides of ${p.name}'s ${ID_TYPES[p.type]}.` };
+  }
   const details = {
     attestation: input.attestation, posted: input.posted, price_breakdown: q.breakdown,
     delivery_name: input.posted ? input.delivery!.name : null, delivery_phone: input.posted ? input.delivery!.phone : null,
     delivery_address: input.posted ? input.delivery!.address : null, delivery_city: input.posted ? input.delivery!.city : null,
     delivery_postcode: input.posted ? input.delivery!.postcode || null : null,
+    stamp_paper_minor: input.posted ? stampValue : 0,
+  };
+  const saveIds = async (orderId: string) => {
+    await admin.from("paid_review_ids").delete().eq("order_id", orderId);
+    if (!ids.length) return true;
+    const { error } = await admin.from("paid_review_ids").insert(ids.map((p) => ({
+      order_id: orderId, person_name: p.name, id_type: p.type, front_path: p.front, back_path: p.type === "passport" ? p.back ?? null : p.back,
+    })));
+    return !error;
   };
   const admin = supabaseAdmin();
   const note = input.note?.trim().slice(0, 1000) || null;
@@ -117,6 +144,7 @@ export async function startPaidReview(userDb: SupabaseClient, user: { id: string
       user_id: user.id, document_id: doc.id, price_minor: 0, provider: "complimentary", provider_tracker: tracker, note, ...details,
     }).select("id").single();
     if (error || !row) return { ok: false, error: "Could not create the review request." };
+    if (!(await saveIds(row.id))) return { ok: false, error: "Could not save the ID documents." };
     await admin.rpc("mark_paid_review_paid", { p_id: row.id, p_tracker: tracker, p_transaction: "admin-test" });
     return { ok: true, redirectUrl: `${back}?paid_review=${row.id}#lawyer-review` };
   }
@@ -133,6 +161,7 @@ export async function startPaidReview(userDb: SupabaseClient, user: { id: string
     if (error || !row) return { ok: false, error: error?.code === "23505" ? "This document is already with our lawyer." : "Could not create the review request." };
     orderId = row.id as string;
   }
+  if (!(await saveIds(orderId))) return { ok: false, error: "Could not save the ID documents." };
   try {
     const session = await pay.createOrderCheckout({
       orderId, amountMinor: q.totalMinor,
@@ -236,4 +265,60 @@ export async function openPaidReview(userDb: SupabaseClient, staff: { id: string
     await admin.from("paid_reviews").update({ review_link_id: l.id }).eq("id", orderId);
   }
   return { ok: true, path: `/lawyer-review/${token}` };
+}
+
+/* ------------------------------------------------------------------ */
+/* ID documents                                                        */
+/* ------------------------------------------------------------------ */
+
+export const ID_MAX_BYTES = 5 * 1024 * 1024;
+
+/** Recognise JPEG, PNG and PDF by their first bytes (not by the name or the browser's claim). */
+export function sniffIdFile(bytes: Uint8Array): "jpg" | "png" | "pdf" | null {
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpg";
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "png";
+  if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return "pdf";
+  return null;
+}
+
+/** Store an uploaded ID image in the private bucket, under the uploader's own folder. */
+export async function storeIdFile(userId: string, bytes: Uint8Array): Promise<{ ok: true; ref: string } | { ok: false; error: string }> {
+  if (bytes.length > ID_MAX_BYTES) return { ok: false, error: "That file is larger than 5 MB." };
+  const kind = sniffIdFile(bytes);
+  if (!kind) return { ok: false, error: "Upload a photo (JPG or PNG) or a PDF scan." };
+  const ref = `ids/${userId}/${crypto.randomUUID()}.${kind}`;
+  const { error } = await supabaseAdmin().storage.from(env().DOCUMENTS_BUCKET).upload(ref, bytes, {
+    contentType: kind === "pdf" ? "application/pdf" : `image/${kind === "jpg" ? "jpeg" : "png"}`, upsert: false,
+  });
+  return error ? { ok: false, error: "Upload failed. Please try again." } : { ok: true, ref };
+}
+
+/**
+ * An ID file attached to an order, for its owner or for staff (checked by the caller's RLS read).
+ * Returns null when the caller can't see that order's IDs.
+ */
+export async function readIdFile(userDb: SupabaseClient, idRow: string, side: "front" | "back") {
+  if (!/^[0-9a-f-]{36}$/i.test(idRow)) return null;
+  const { data: row } = await userDb.from("paid_review_ids").select("front_path,back_path").eq("id", idRow).maybeSingle();
+  const path = side === "front" ? row?.front_path : row?.back_path;
+  if (!path) return null;
+  const { data } = await supabaseAdmin().storage.from(env().DOCUMENTS_BUCKET).download(path);
+  if (!data) return null;
+  const ext = path.split(".").pop();
+  return { bytes: new Uint8Array(await data.arrayBuffer()), type: ext === "pdf" ? "application/pdf" : ext === "png" ? "image/png" : "image/jpeg" };
+}
+
+/** Daily clean-up: ID copies are deleted 30 days after an order is finished. */
+export async function purgeOldIdFiles(): Promise<number> {
+  const admin = supabaseAdmin();
+  const cutoff = new Date(Date.now() - 30 * 86_400_000).toISOString();
+  const { data: orders } = await admin.from("paid_reviews").select("id")
+    .in("status", ["delivered", "completed", "refunded", "cancelled"]).lt("updated_at", cutoff);
+  const ids = (orders ?? []).map((o) => o.id as string);
+  if (!ids.length) return 0;
+  const { data: rows } = await admin.from("paid_review_ids").select("id,front_path,back_path").in("order_id", ids);
+  const paths = (rows ?? []).flatMap((r) => [r.front_path, r.back_path].filter(Boolean) as string[]);
+  if (paths.length) await admin.storage.from(env().DOCUMENTS_BUCKET).remove(paths);
+  if (rows?.length) await admin.from("paid_review_ids").delete().in("id", rows.map((r) => r.id));
+  return paths.length;
 }

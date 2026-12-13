@@ -3,6 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { getSettings } from "@/lib/settings";
 import { env } from "@/lib/env";
+import { purgeOldIdFiles } from "@/lib/paid-review";
 
 export const runtime = "nodejs";
 
@@ -22,6 +23,8 @@ export async function GET(req: Request) {
     db.rpc("expire_lapsed_subscriptions"),
     db.from("saved_drafts").delete({ count: "exact" }).lt("updated_at", cutoff),
   ]);
-  await db.from("audit_logs").insert({ action: "maintenance.ran", entity_type: "system", metadata: { expired, drafts_deleted: drafts } });
-  return NextResponse.json({ expired, draftsDeleted: drafts });
+  // ID card copies from finished paid-review orders are kept 30 days, then deleted.
+  const idFilesDeleted = await purgeOldIdFiles();
+  await db.from("audit_logs").insert({ action: "maintenance.ran", entity_type: "system", metadata: { expired, drafts_deleted: drafts, id_files_deleted: idFilesDeleted } });
+  return NextResponse.json({ expired, draftsDeleted: drafts, idFilesDeleted });
 }

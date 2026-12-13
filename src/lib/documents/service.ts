@@ -152,7 +152,7 @@ export async function generateDocuments(userDb: SupabaseClient, userId: string, 
 export async function getOwnedDocument(userDb: SupabaseClient, userId: string, id: string) {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
   const { data } = await userDb.from("generated_documents")
-    .select("id,title,language,created_at,template_version_id,legal_document_id,form_data_ciphertext,storage_path_pdf,storage_path_docx,content_blocks,revision,revised_at,revised_by_review,original_storage_path_pdf,original_storage_path_docx,source,ai_blocks,category_id,legal_documents(slug,name_en,name_ur),document_categories(name_en)")
+    .select("id,title,language,created_at,template_version_id,legal_document_id,form_data_ciphertext,storage_path_pdf,storage_path_docx,content_blocks,revision,revised_at,revised_by_review,original_storage_path_pdf,original_storage_path_docx,source,ai_blocks,category_id,legal_documents(slug,name_en,name_ur,stamp_paper_minor),document_categories(name_en)")
     .eq("id", id).eq("user_id", userId).is("deleted_at", null).maybeSingle();
   return data;
 }

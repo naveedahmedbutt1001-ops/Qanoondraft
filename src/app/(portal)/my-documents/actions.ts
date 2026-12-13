@@ -104,6 +104,7 @@ export async function startPaidReviewAction(_: PaidReviewState, form: FormData):
     dAddress: z.string().trim().max(400).optional(),
     dCity: z.string().trim().max(80).optional(),
     dPostcode: z.string().trim().max(5).optional(),
+    people: z.string().max(20000).optional(),
   }).safeParse(Object.fromEntries(form));
   if (!p.success) return { error: p.error.issues[0].message };
   const posted = p.data.posted === "on" || p.data.attestation !== "none";
@@ -117,10 +118,16 @@ export async function startPaidReviewAction(_: PaidReviewState, form: FormData):
     if (d.dPostcode && !/^\d{5}$/.test(d.dPostcode)) return { error: "The postal code has 5 digits (or leave it empty)." };
     delivery = { name: d.dName, phone: d.dPhone, address: d.dAddress, city: d.dCity, postcode: d.dPostcode || undefined };
   }
+  const people = z.array(z.object({
+    name: z.string().trim().min(2, "Enter each person's name as on their ID.").max(120),
+    type: z.enum(["cnic", "nicop", "passport"]),
+    front: z.string().max(200), back: z.string().max(200).optional(),
+  })).max(20, "At most 20 people.").safeParse((() => { try { return JSON.parse(p.data.people || "[]"); } catch { return null; } })());
+  if (!people.success) return { error: people.error.issues[0]?.message ?? "Check the ID details." };
   if (!account.user.verified) return { error: "Please verify your email address first." };
   if (!(await rateLimit(`paid-review:${account.user.id}`, 10, 3600))) return { error: "Too many attempts. Please try again later." };
   const r = await startPaidReview(await supabaseServer(), { id: account.user.id, isSuperAdmin: account.roles.includes("super_admin") },
-    { documentId: p.data.id, note: p.data.note, test: p.data.test === "1", attestation: p.data.attestation, posted, delivery });
+    { documentId: p.data.id, note: p.data.note, test: p.data.test === "1", attestation: p.data.attestation, posted, delivery, ids: posted ? people.data : [] });
   if (!r.ok) return { error: r.error };
   redirect(r.redirectUrl);
 }

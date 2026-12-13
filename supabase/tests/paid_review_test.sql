@@ -157,11 +157,11 @@ end $$;
 set role authenticated;
 set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000aa01';
 do $$ declare o uuid; begin
-  perform public.admin_save_paid_review_settings('{"enabled":true,"review_minor":70000,"notary_enabled":true,"notary_minor":60000,"gazetted_enabled":false,"gazetted_minor":0,"delivery_enabled":true,"delivery_minor":40000,"turnaround_hours":24,"turnaround_text":"24 hours","delivery_text":"3–5 working days"}');
+  perform public.admin_save_paid_review_settings('{"enabled":true,"review_minor":70000,"notary_enabled":true,"notary_minor":60000,"gazetted_enabled":false,"gazetted_minor":0,"delivery_enabled":true,"delivery_minor":40000,"stamp_included_minor":30000,"turnaround_hours":24,"turnaround_text":"24 hours","delivery_text":"3–5 working days"}');
   assert (public.paid_review_settings()->>'review_minor')::int = 70000 and (public.paid_review_settings()->>'gazetted_enabled')::boolean = false;
-  begin perform public.admin_save_paid_review_settings('{"enabled":true,"review_minor":50,"notary_minor":0,"gazetted_minor":0,"delivery_minor":0,"turnaround_hours":24,"turnaround_text":"x","delivery_text":"x"}'); raise exception 'FAIL tiny price';
+  begin perform public.admin_save_paid_review_settings('{"enabled":true,"review_minor":50,"notary_minor":0,"gazetted_minor":0,"delivery_minor":0,"stamp_included_minor":0,"turnaround_hours":24,"turnaround_text":"x","delivery_text":"x"}'); raise exception 'FAIL tiny price';
   exception when others then if sqlerrm not like '%PRICE_OUT_OF_RANGE%' then raise; end if; end;
-  begin perform public.admin_save_paid_review_settings('{"enabled":true,"review_minor":50000,"notary_enabled":true,"notary_minor":0,"gazetted_minor":0,"delivery_enabled":false,"delivery_minor":0,"turnaround_hours":24,"turnaround_text":"x","delivery_text":"x"}'); raise exception 'FAIL attestation without delivery';
+  begin perform public.admin_save_paid_review_settings('{"enabled":true,"review_minor":50000,"notary_enabled":true,"notary_minor":0,"gazetted_minor":0,"delivery_enabled":false,"delivery_minor":0,"stamp_included_minor":0,"turnaround_hours":24,"turnaround_text":"x","delivery_text":"x"}'); raise exception 'FAIL attestation without delivery';
   exception when others then if sqlerrm not like '%ATTESTATION_NEEDS_DELIVERY%' then raise; end if; end;
   assert jsonb_array_length(public.admin_list_paid_reviews('done')) = 2;
   raise notice 'PASS super admin changes price and turnaround';
@@ -216,5 +216,45 @@ do $$ begin
   begin perform public.admin_set_staff_role('00000000-0000-0000-0000-00000000ee05', 'super_admin', true); raise exception 'FAIL reviewer promoted self';
   exception when insufficient_privilege then null; end;
   raise notice 'PASS reviewers cannot change roles';
+end $$;
+reset role;
+
+-- 0012: ID documents and stamp value
+do $$ declare o uuid; begin
+  assert (public.paid_review_settings()->>'stamp_included_minor')::int = 30000 or (public.paid_review_settings() ? 'stamp_included_minor') = false, 'stamp included default';
+  select id into o from public.paid_reviews where provider_tracker = 'track_test_1';
+  begin insert into public.paid_review_ids(order_id, person_name, id_type, front_path) values (o, 'Sample Name', 'cnic', 'ids/x/front.jpg'); raise exception 'FAIL CNIC without back';
+  exception when check_violation then null; end;
+  insert into public.paid_review_ids(order_id, person_name, id_type, front_path, back_path) values (o, 'Sample Name', 'cnic', 'ids/x/front.jpg', 'ids/x/back.jpg');
+  insert into public.paid_review_ids(order_id, person_name, id_type, front_path) values (o, 'Overseas Party', 'passport', 'ids/x/pp.jpg');
+  raise notice 'PASS ID documents: CNIC/NICOP need both sides, a passport page is enough';
+end $$;
+set role authenticated;
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000bb02';
+do $$ declare n int; begin
+  assert (select count(*) from public.paid_review_ids) = 2, 'owner sees their IDs';
+  begin insert into public.paid_review_ids(order_id, person_name, id_type, front_path) values ((select id from public.paid_reviews limit 1), 'X Y', 'passport', 'p'); raise exception 'FAIL user wrote IDs';
+  exception when insufficient_privilege then null; end;
+  update public.legal_documents set stamp_paper_minor = 0;
+  get diagnostics n = row_count;
+  assert n = 0, 'FAIL user set stamp value';
+  raise notice 'PASS customers read but cannot write ID records or stamp values';
+end $$;
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000ee99';
+do $$ begin
+  assert (select count(*) from public.paid_review_ids) = 0, 'others see no IDs';
+  raise notice 'PASS other users cannot see ID documents';
+end $$;
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000ee05';
+do $$ declare q jsonb; begin
+  q := public.admin_list_paid_reviews('done');
+  assert exists (select 1 from jsonb_array_elements(q) e where jsonb_array_length(e->'ids') = 2), 'staff see the IDs on the order';
+  raise notice 'PASS staff see the ID documents on the order';
+end $$;
+set request.jwt.claim.sub = '00000000-0000-0000-0000-00000000aa01';
+do $$ begin
+  perform public.admin_save_paid_review_settings('{"enabled":true,"review_minor":50000,"notary_enabled":true,"notary_minor":50000,"gazetted_enabled":true,"gazetted_minor":50000,"delivery_enabled":true,"delivery_minor":50000,"stamp_included_minor":30000,"turnaround_hours":48,"turnaround_text":"24–48 hours","delivery_text":"3–5 working days"}');
+  assert (public.paid_review_settings()->>'stamp_included_minor')::int = 30000;
+  raise notice 'PASS super admin sets the included stamp value';
 end $$;
 reset role;

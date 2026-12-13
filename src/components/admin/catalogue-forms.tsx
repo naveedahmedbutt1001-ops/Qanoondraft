@@ -39,7 +39,7 @@ export function CategoryForm({ cat }: { cat?: Cat }) {
   );
 }
 
-type Doc = { id: string; category_id: string; slug: string; name_en: string; name_ur: string; description_en: string | null; description_ur: string | null; icon: string; sort_order: number; publication_status: string };
+type Doc = { id: string; category_id: string; slug: string; name_en: string; name_ur: string; description_en: string | null; description_ur: string | null; icon: string; sort_order: number; publication_status: string; stamp_paper_minor?: number | null };
 
 export function DocumentForm({ doc, categories }: { doc?: Doc; categories: { id: string; name_en: string }[] }) {
   const [s, action, pending] = useActionState<CatState, FormData>(saveDocumentAction, {});
@@ -57,6 +57,8 @@ export function DocumentForm({ doc, categories }: { doc?: Doc; categories: { id:
       <div><Label htmlFor="icon">Icon</Label>
         <select id="icon" name="icon" defaultValue={doc?.icon ?? "file-text"} className="h-11 w-full rounded-lg border border-line bg-white px-3 text-sm">{ICONS.map((i) => <option key={i}>{i}</option>)}</select></div>
       <F label="Position in list" name="sort_order" type="number" defaultValue={doc?.sort_order ?? 0} help="Lower numbers appear first." />
+      <F label="Stamp paper value (PKR)" name="stamp_paper" type="number" defaultValue={doc?.stamp_paper_minor != null ? doc.stamp_paper_minor / 100 : ""}
+        placeholder="e.g. 1200" help="For the posted-copy package. Leave empty if the included stamp paper (PKR 300) is enough; a higher value is added to the customer's price." />
       {doc && (
         <label className="flex items-start gap-2 text-sm sm:col-span-2">
           <input type="checkbox" name="unpublished" defaultChecked={doc.publication_status === "unpublished"} className="mt-0.5 size-4 accent-navy-900" />

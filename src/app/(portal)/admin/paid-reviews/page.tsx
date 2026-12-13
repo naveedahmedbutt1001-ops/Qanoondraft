@@ -22,7 +22,10 @@ type Order = {
   attestation: "none" | "notary" | "gazetted"; posted: boolean;
   delivery: { name: string | null; phone: string | null; address: string | null; city: string | null; postcode: string | null };
   courier: string | null; tracking_number: string | null;
+  stamp_paper_minor: number;
+  ids: { id: string; name: string; type: "cnic" | "nicop" | "passport"; back: boolean }[];
 };
+const ID_LABEL = { cnic: "CNIC", nicop: "NICOP", passport: "Passport" } as const;
 const ATTEST = { none: "No attestation", notary: "Notary public", gazetted: "Gazetted officer" } as const;
 const STATUS: Record<string, [string, "warning" | "gold" | "success" | "neutral"]> = {
   queued: ["Waiting for review", "warning"], in_review: ["In review", "gold"], reviewed: ["Reviewed: attest next", "warning"],
@@ -106,6 +109,16 @@ export default async function PaidReviewsPage({ searchParams }: { searchParams: 
                   {o.posted && <Badge tone="gold"><MapPin className="size-3" />Post to {o.delivery.city ?? "—"}</Badge>}
                 </div>
                 {o.note && <p className="rounded-lg bg-navy-50 p-3 text-sm"><span className="font-medium">Customer&apos;s note:</span> {o.note}</p>}
+                {o.posted && <p className="text-xs text-muted">Stamp paper: {o.stamp_paper_minor ? formatPkr(o.stamp_paper_minor) : `within the included value (${formatPkr(settings.stampIncludedMinor)})`}</p>}
+                {o.ids.length > 0 && (
+                  <div className="text-sm"><p className="mb-1 font-medium">ID documents</p>
+                    <ul className="space-y-1">{o.ids.map((p) => (
+                      <li key={p.id} className="flex flex-wrap items-center gap-2"><span>{p.name}</span><Badge>{ID_LABEL[p.type]}</Badge>
+                        <a className="text-xs text-navy-800 underline" href={`/api/paid-review/id-file?id=${p.id}&side=front`} target="_blank" rel="noopener">{p.type === "passport" ? "Photo page" : "Front"}</a>
+                        {p.back && <a className="text-xs text-navy-800 underline" href={`/api/paid-review/id-file?id=${p.id}&side=back`} target="_blank" rel="noopener">Back</a>}
+                      </li>))}</ul>
+                    <p className="mt-1 text-xs text-muted">Deleted automatically 30 days after the order is finished.</p></div>
+                )}
                 {o.posted && o.status !== "refunded" && (
                   <p className="rounded-lg border border-line p-3 text-sm"><span className="font-medium">Deliver to:</span> {o.delivery.name} · <span dir="ltr">{o.delivery.phone}</span><br />
                     {o.delivery.address}, {o.delivery.city}{o.delivery.postcode ? ` ${o.delivery.postcode}` : ""}

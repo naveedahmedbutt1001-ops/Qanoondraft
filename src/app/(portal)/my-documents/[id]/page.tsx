@@ -101,7 +101,9 @@ export default async function DocumentPage({ params, searchParams }: {
         <aside className="space-y-4">
           <ReviewChoice documentId={doc.id} requests={requests} requestAction={requestReviewAction} revokeAction={revokeReviewAction}
             paid={{ enabled: paidSettings.enabled, pricing: { reviewMinor: paidSettings.reviewMinor, notary: paidSettings.notary, gazetted: paidSettings.gazetted,
-                delivery: paidSettings.delivery, turnaroundText: paidSettings.turnaroundText, deliveryText: paidSettings.deliveryText },
+                delivery: paidSettings.delivery, turnaroundText: paidSettings.turnaroundText, deliveryText: paidSettings.deliveryText,
+                stampIncludedMinor: paidSettings.stampIncludedMinor,
+                stampValueMinor: (doc.legal_documents as unknown as { stamp_paper_minor?: number | null } | null)?.stamp_paper_minor ?? null },
               paymentsOn: !!orderPayments(), isSuperAdmin: account.roles.includes("super_admin"), orders,
               startAction: startPaidReviewAction, cancelAction: cancelPaidReviewAction }} />
           {tpl && formalityWarnings(tpl, "en").length > 0 && (

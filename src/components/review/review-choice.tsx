@@ -24,7 +24,9 @@ export type PaidReviewProps = {
   enabled: boolean; paymentsOn: boolean; isSuperAdmin: boolean; orders: PaidReviewOrder[];
   /** Prices in paisa and options, from Admin → Paid reviews. */
   pricing: { reviewMinor: number; notary: { enabled: boolean; minor: number }; gazetted: { enabled: boolean; minor: number };
-    delivery: { enabled: boolean; minor: number }; turnaroundText: string; deliveryText: string };
+    delivery: { enabled: boolean; minor: number }; turnaroundText: string; deliveryText: string;
+    /** Stamp paper: included value, and what this document needs (null = within the included value). */
+    stampIncludedMinor: number; stampValueMinor: number | null };
   startAction: (s: PaidReviewState, f: FormData) => Promise<PaidReviewState>;
   cancelAction: (f: FormData) => Promise<void>;
 };
@@ -158,6 +160,7 @@ function PaidReview({ documentId, enabled, pricing, paymentsOn, isSuperAdmin, or
   const [pending, startTransition] = useTransition();
   const submit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (posted && !idsReady) { setState({ error: "Add every person named in the document and upload their ID (both sides of a CNIC or NICOP)." }); return; }
     const fd = new FormData(e.currentTarget);
     startTransition(async () => { setState(await startAction({}, fd)); });
   };
@@ -172,7 +175,10 @@ function PaidReview({ documentId, enabled, pricing, paymentsOn, isSuperAdmin, or
   const [attestation, setAttestation] = useState<"none" | "notary" | "gazetted">(unpaid?.attestation ?? firstAttest);
   const [postWanted, setPost] = useState<boolean>(unpaid?.posted ?? pricing.delivery.enabled);
   const posted = attestation !== "none" || (pricing.delivery.enabled && postWanted);
-  const total = pricing.reviewMinor + (attestation === "none" ? 0 : pricing[attestation].minor) + (posted ? pricing.delivery.minor : 0);
+  const stampExtra = posted ? Math.max(0, (pricing.stampValueMinor ?? 0) - pricing.stampIncludedMinor) : 0;
+  const total = pricing.reviewMinor + (attestation === "none" ? 0 : pricing[attestation].minor) + (posted ? pricing.delivery.minor : 0) + stampExtra;
+  const [people, setPeople] = useState<Person[]>([newPerson()]);
+  const idsReady = people.every((p) => p.name.trim().length >= 2 && p.front && (p.type === "passport" || p.back));
 
   return (
     <div className="space-y-4 text-sm">
@@ -247,6 +253,21 @@ function PaidReview({ documentId, enabled, pricing, paymentsOn, isSuperAdmin, or
             </fieldset>
           )}
 
+          {posted && (
+            <fieldset className="space-y-2">
+              <legend className="mb-1 font-medium text-ink">Stamp paper</legend>
+              <p className="flex justify-between gap-2 rounded-lg border border-line px-3 py-2">
+                <span>{pricing.stampValueMinor && pricing.stampValueMinor > pricing.stampIncludedMinor
+                  ? <>This document needs {pkr(pricing.stampValueMinor)} stamp paper ({pkr(pricing.stampIncludedMinor)} included)</>
+                  : <>Stamp paper up to {pkr(pricing.stampIncludedMinor)} included</>}</span>
+                <span className="whitespace-nowrap text-muted">{stampExtra ? `+ ${pkr(stampExtra)}` : "Included"}</span>
+              </p>
+            </fieldset>
+          )}
+
+          {posted && <IdUploads people={people} setPeople={setPeople} />}
+          <input type="hidden" name="people" value={JSON.stringify(people.filter((p) => p.front).map((p) => ({ name: p.name, type: p.type, front: p.front, back: p.type === "passport" ? undefined : p.back })))} />
+
           <div><Label htmlFor="pr-note">Anything for our lawyer to focus on? (optional)</Label>
             <textarea id="pr-note" name="note" rows={2} maxLength={1000} defaultValue={unpaid?.note ?? ""} className="w-full rounded-lg border border-line p-2 text-sm"
               placeholder="e.g. Please check the property description." /></div>
@@ -271,5 +292,56 @@ function PaidReview({ documentId, enabled, pricing, paymentsOn, isSuperAdmin, or
       )}
       {!enabled && !live && <p className="text-muted">This service isn&apos;t available right now.</p>}
     </div>
+  );
+}
+
+/* ---------------- ID cards of everyone named in the document ---------------- */
+
+type Person = { key: string; name: string; type: "cnic" | "nicop" | "passport"; front?: string; back?: string; busy?: "front" | "back"; error?: string };
+const newPerson = (): Person => ({ key: Math.random().toString(36).slice(2), name: "", type: "cnic" });
+const ID_LABEL = { cnic: "CNIC", nicop: "NICOP", passport: "Passport" } as const;
+
+function IdUploads({ people, setPeople }: { people: Person[]; setPeople: (fn: (ps: Person[]) => Person[]) => void }) {
+  const set = (key: string, patch: Partial<Person>) => setPeople((ps) => ps.map((p) => (p.key === key ? { ...p, ...patch } : p)));
+  const upload = async (key: string, side: "front" | "back", file?: File | null) => {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) { set(key, { error: "That file is larger than 5 MB." }); return; }
+    set(key, { busy: side, error: undefined });
+    const fd = new FormData(); fd.append("file", file);
+    try {
+      const res = await fetch("/api/paid-review/upload", { method: "POST", body: fd });
+      const j = (await res.json()) as { ref?: string; error?: string };
+      set(key, j.ref ? { [side]: j.ref, busy: undefined } : { busy: undefined, error: j.error ?? "Upload failed." });
+    } catch { set(key, { busy: undefined, error: "Upload failed. Check your connection." }); }
+  };
+  const sideBox = (p: Person, side: "front" | "back") => (
+    <label key={side} className={cn("flex cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border border-dashed px-2 py-3 text-center text-xs",
+      p[side] ? "border-emerald-400 bg-emerald-50 text-emerald-800" : "border-line text-muted hover:border-navy-700")}>
+      <input type="file" accept="image/jpeg,image/png,application/pdf" className="sr-only" onChange={(e) => upload(p.key, side, e.target.files?.[0])} />
+      {p.busy === side ? <Loader2 className="size-4 animate-spin" /> : p[side] ? <CheckCircle2 className="size-4" /> : <FileDown className="size-4 rotate-180" />}
+      {p.type === "passport" ? "Photo page" : side === "front" ? "Front" : "Back"}{p[side] ? " uploaded" : ""}
+    </label>
+  );
+  return (
+    <fieldset className="space-y-2">
+      <legend className="mb-1 font-medium text-ink">ID cards of everyone named in the document</legend>
+      <p className="text-xs text-muted">Needed for the stamp paper and attestation: CNIC (both sides), NICOP (both sides) or passport photo page. JPG, PNG or PDF, up to 5 MB each. Kept privately and deleted 30 days after your order is complete.</p>
+      {people.map((p, i) => (
+        <div key={p.key} className="space-y-2 rounded-lg border border-line p-3">
+          <div className="flex items-center justify-between"><span className="text-xs font-medium text-muted">Person {i + 1}</span>
+            {people.length > 1 && <button type="button" onClick={() => setPeople((ps) => ps.filter((x) => x.key !== p.key))} className="text-xs text-red-700 hover:underline">Remove</button>}</div>
+          <Input aria-label={`Person ${i + 1} name`} placeholder="Full name as on the ID" value={p.name} maxLength={120} onChange={(e) => set(p.key, { name: e.target.value })} />
+          <select aria-label={`Person ${i + 1} ID type`} value={p.type} onChange={(e) => set(p.key, { type: e.target.value as Person["type"], back: undefined })}
+            className="w-full rounded-lg border border-line bg-white px-3 py-2 text-sm">
+            {Object.entries(ID_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+          <div className={cn("grid gap-2", p.type === "passport" ? "grid-cols-1" : "grid-cols-2")}>
+            {sideBox(p, "front")}{p.type !== "passport" && sideBox(p, "back")}
+          </div>
+          {p.error && <p className="text-xs text-red-700">{p.error}</p>}
+        </div>
+      ))}
+      {people.length < 20 && <Button type="button" variant="outline" size="sm" onClick={() => setPeople((ps) => [...ps, newPerson()])}>Add another person</Button>}
+    </fieldset>
   );
 }
